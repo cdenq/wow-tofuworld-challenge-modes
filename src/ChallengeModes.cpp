@@ -7,12 +7,16 @@
 #include "Corpse.h"
 #include "DBCStores.h"
 #include "Group.h"
+#include "Guild.h"
+#include "GuildMgr.h"
 #include "Mail.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
 #include "Random.h"
+#include "WorldPacket.h"
+#include "WorldSession.h"
 #include <cctype>
 #include <sstream>
 #include <unordered_map>
@@ -362,6 +366,63 @@ bool ChallengeModes::isEquipAllowed(Player* player, Item* item, std::string* rea
 }
 
 // Moves every equipped item the player's challenges forbid into the bags, or into the mailbox when the bags are full. Mirrors Player::AutoUnequipOffhandIfNeed.
+bool ChallengeModes::canJoinChallengeGuild(Player* player, std::string* reason) const
+{
+    if (!challengeGuildId || !player || player->GetGuildId() == challengeGuildId)
+        return true;
+    if (!sGuildMgr->GetGuildById(challengeGuildId))
+    {
+        if (reason)
+            *reason = "The challenge guild is missing, so no challenge can be taken right now. Tell a GM.";
+        return false;
+    }
+    if (Guild* current = player->GetGuild())
+    {
+        if (current->GetLeaderGUID() == player->GetGUID() && current->GetMemberCount() > 1)
+        {
+            if (reason)
+                *reason = "You lead <" + current->GetName() + ">. Challenge characters must join the challenge guild, so pass leadership on (/gleader <name>) before taking this challenge.";
+            return false;
+        }
+    }
+    return true;
+}
+
+void ChallengeModes::moveToChallengeGuild(Player* player) const
+{
+    if (!challengeGuildId || !player || !player->GetSession() || player->GetGuildId() == challengeGuildId)
+        return;
+    Guild* target = sGuildMgr->GetGuildById(challengeGuildId);
+    if (!target)
+    {
+        LOG_ERROR("module", "mod-challenge-modes: ChallengeModes.Guild.Id {} is not a guild; {} was not moved.", challengeGuildId, player->GetName());
+        return;
+    }
+    std::string reason;
+    if (!canJoinChallengeGuild(player, &reason))
+    {
+        SendSys(player, reason);
+        return;
+    }
+    if (Guild* current = player->GetGuild())
+    {
+        // The core's own /gquit path: guildmates see the leave message, and a guild of one is disbanded (current is deleted then, so it is not used again).
+        current->HandleLeaveMember(player->GetSession());
+        if (player->GetGuildId() != 0)
+        {
+            LOG_ERROR("module", "mod-challenge-modes: {} could not leave guild {}; not moved to guild {}.", player->GetName(), player->GetGuildId(), challengeGuildId);
+            return;
+        }
+    }
+    if (target->AddMember(player->GetGUID()))
+    {
+        LOG_INFO("module", "mod-challenge-modes: {} joined guild {} <{}> for a challenge.", player->GetName(), challengeGuildId, target->GetName());
+        SendSys(player, "You have joined <" + target->GetName() + "> for your challenge. You stay in it until your challenges are complete.");
+    }
+    else
+        LOG_ERROR("module", "mod-challenge-modes: adding {} to guild {} failed.", player->GetName(), challengeGuildId);
+}
+
 void ChallengeModes::enforceEquipment(Player* player) const
 {
     if (!player || !player->IsInWorld())
@@ -876,6 +937,8 @@ private:
         sChallengeModes->groupRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.GroupRestriction", true);
         sChallengeModes->enforceEquipmentEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.EnforceEquipment", true);
         sChallengeModes->blockDeathKnightSkip = sConfigMgr->GetOption<bool>("ChallengeModes.BlockDeathKnightSkip", true);
+        sChallengeModes->challengeGuildId = sConfigMgr->GetOption<uint32>("ChallengeModes.Guild.Id", 0);
+        sChallengeModes->blockGuildLeave = sConfigMgr->GetOption<bool>("ChallengeModes.Guild.BlockLeave", false);
         sChallengeModes->itemQualityMax = sConfigMgr->GetOption<uint32>("ItemQualityLevel.MaxQuality", ITEM_QUALITY_UNCOMMON);
         sChallengeModes->tcgCodesConfigured = sConfigMgr->GetOption<bool>("ChallengeModes.TcgCodes.Enable", false);
         sChallengeModes->tcgCodesTable = sConfigMgr->GetOption<std::string>("ChallengeModes.TcgCodes.Table", "account_tcg_codes");
@@ -1287,6 +1350,9 @@ public:
         std::string const list = sChallengeModes->activeChallengeList(player);
         if (!list.empty())
             SendSys(player, "Active challenges: " + list + ".");
+        // Challenge characters that took their challenge before the guild rule (or were removed from the guild) are moved at login. GM accounts are not, so a GM can leave for good.
+        if (sChallengeModes->challengeGuildId && player->GetSession() && player->GetSession()->GetSecurity() == SEC_PLAYER && IsPlayerMadeCharacter(player) && sChallengeModes->hasRestrictingChallenge(player) && player->GetGuildId() != sChallengeModes->challengeGuildId)
+            sChallengeModes->moveToChallengeGuild(player);
         if (sChallengeModes->enforceEquipmentEnabled && (sChallengeModes->challengeEnabledForPlayer(SETTING_SELF_CRAFTED, player) || sChallengeModes->challengeEnabledForPlayer(SETTING_ITEM_QUALITY_LEVEL, player)))
             sChallengeModes->scheduleEquipmentCheck(player);
     }
@@ -1840,6 +1906,17 @@ public:
             }
         }
 
+        // Hard modes move the character into the challenge guild; check first, so a refusal leaves the character unchanged
+        if (setting != SETTING_PROGRESSION && sChallengeModes->challengeGuildId)
+        {
+            std::string reason;
+            if (!sChallengeModes->canJoinChallengeGuild(player, &reason))
+            {
+                SendSys(player, reason);
+                return true;
+            }
+        }
+
         if (setting == SETTING_PROGRESSION)
         {
 #ifdef TOFU_HAS_INDIVIDUAL_PROGRESSION
@@ -1854,6 +1931,8 @@ public:
         }
 
         SendSys(player, "Challenge enabled: " + sChallengeModes->getDisplayName(setting) + ".");
+        if (setting != SETTING_PROGRESSION)
+            sChallengeModes->moveToChallengeGuild(player);
         // mod-individual-xp sets the rate itself at the next XP gain or login; this tells the player now
         if (setting == SETTING_ONE_RATE)
             SendSys(player, sChallengeModes->challengeEnabledForPlayer(SETTING_QUEST_XP_ONLY, player) ? "Your XP rate is now locked at x1 by your One Rate and Quest Only challenges until level 80." : "Your XP rate is now locked at x1 by your One Rate challenge until level 80.");
@@ -1871,6 +1950,28 @@ public:
 };
 
 // Add all scripts in one
+// /gquit (CMSG_GUILD_LEAVE) is dropped for non-GM challenge characters in the challenge guild. Runs in WorldSession::Update, the same thread as the handler.
+class ChallengeModes_GuildLeaveBlock : public ServerScript
+{
+public:
+    ChallengeModes_GuildLeaveBlock() : ServerScript("ChallengeModes_GuildLeaveBlock", { SERVERHOOK_CAN_PACKET_RECEIVE }) {}
+
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
+    {
+        if (packet.GetOpcode() != CMSG_GUILD_LEAVE)
+            return true;
+        if (!session || !sChallengeModes->enabled() || !sChallengeModes->blockGuildLeave || !sChallengeModes->challengeGuildId)
+            return true;
+        if (session->GetSecurity() > SEC_PLAYER)
+            return true;
+        Player* player = session->GetPlayer();
+        if (!player || player->GetGuildId() != sChallengeModes->challengeGuildId || !sChallengeModes->hasRestrictingChallenge(player))
+            return true;
+        SendSys(player, "Challenge characters stay in this guild until their challenges are complete.");
+        return false;
+    }
+};
+
 void AddSC_mod_challenge_modes()
 {
     new ChallengeModes_WorldScript();
@@ -1889,4 +1990,5 @@ void AddSC_mod_challenge_modes()
     new ChallengeModes_GroupScript();
     new ChallengeModes_SpellScript();
     new ChallengeModes_DkSkipBlock();
+    new ChallengeModes_GuildLeaveBlock();
 }

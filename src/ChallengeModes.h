@@ -78,6 +78,8 @@ public:
     bool groupRestriction = true;
     bool enforceEquipmentEnabled = true;
     bool blockDeathKnightSkip = true; // ChallengeModes.BlockDeathKnightSkip: challenge characters cannot use mod-skip-dk-starting-area's skip at the Lich King
+    uint32 challengeGuildId = 0; // ChallengeModes.Guild.Id: guild that challenge characters are moved into (0 = off)
+    bool blockGuildLeave = false; // ChallengeModes.Guild.BlockLeave: non-GM challenge characters cannot /gquit that guild
     uint32 itemQualityMax = ITEM_QUALITY_UNCOMMON;
     bool tcgCodesConfigured = false; // ChallengeModes.TcgCodes.Enable
     bool tcgCodesAvailable = false; // the codes table was found at startup
@@ -110,6 +112,9 @@ public:
     bool isSelfCraftedExempt(ItemTemplate const* proto) const;
     bool isEquipAllowed(Player* player, Item* item, std::string* reason = nullptr) const;
     void enforceEquipment(Player* player) const;
+    // Challenge guild (ChallengeModes.Guild.Id). canJoinChallengeGuild is false, with the reason, when the guild is missing or the character leads a guild that has other members.
+    bool canJoinChallengeGuild(Player* player, std::string* reason = nullptr) const;
+    void moveToChallengeGuild(Player* player) const; // leaves the current guild (as /gquit does) and joins the challenge guild at its lowest rank
     void scheduleEquipmentCheck(Player* player) const;
     bool isCompleted(Player* player, ChallengeModeSettings setting) const;
     void markCompleted(Player* player, ChallengeModeSettings setting) const;

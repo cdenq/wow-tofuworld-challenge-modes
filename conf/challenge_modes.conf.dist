@@ -45,6 +45,24 @@ ChallengeModes.EnforceEquipment = 1
 
 ChallengeModes.BlockDeathKnightSkip = 1
 
+#    ChallengeModes.Guild.Id
+#        Description: Guild ID that characters join when they take a challenge other than Progression (on Tofu Worldview: 23, Tofu Challengers). They leave their current guild first, as with /gquit (a guild of one is disbanded), and join at the guild's lowest rank.
+#            The challenge is refused when this guild does not exist, or when the character leads a guild that has other members (pass leadership on first).
+#            At login, a challenge character on a non-GM account that is not in this guild is moved into it. Random bots and addclass bots are never moved.
+#            Characters stay in the guild after their challenges complete; they may leave then.
+#        Default:     0 - Disabled (no guild move)
+#
+
+ChallengeModes.Guild.Id = 0
+
+#    ChallengeModes.Guild.BlockLeave
+#        Description: Characters on a challenge other than Progression cannot /gquit the guild above. GM accounts are exempt. Has no effect while ChallengeModes.Guild.Id is 0.
+#        Default:     0 - Disabled
+#                     1 - Enabled
+#
+
+ChallengeModes.Guild.BlockLeave = 0
+
 #    ChallengeModes.TcgCodes.Enable
 #        Description: Issue mod-tcg-vendors redemption codes as level rewards (<Challenge>.TcgCodeRewards).
 #            Each code is written to the codes table and put in the body of the challenge's reward mail, in the same database transaction.
