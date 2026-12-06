@@ -182,6 +182,65 @@ Hardcore.RewardMail.Body = "Champion,\n\nWord has reached the Violet Citadel tha
 
 Hardcore.BlockedSpells = "19752"
 
+#    Hardcore.FlightWarning (Tofu Worldview)
+#        Flying in Eastern Kingdoms and Kalimdor (mod-fly-in-old-world): a few spots, mostly around dungeon entrances, report an area that does not allow flying, and the core dismounts a flyer in mid-air when it crosses into one. These keys warn Hardcore characters before that happens and can catch them with Dalaran's parachute (spell 45472).
+#
+#    Hardcore.FlightWarning.Enable
+#        Description: Warn Hardcore characters flying in the old world when a no-fly area is ahead (center-screen notice, chat line, and the Dalaran no-fly sound), and remind them once when they take off.
+#        Default:     0 - Off
+#                     1 - On
+#
+#    Hardcore.FlightWarning.LookAhead
+#        Description: Distances in yards ahead of the character, along its facing and at its height, where the area is checked. Space or comma separated, each 1 to 300.
+#        Default:     "30 60 90"
+#
+#    Hardcore.FlightWarning.Interval
+#        Description: Milliseconds between look-ahead checks for each flying Hardcore character (at least 100).
+#        Default:     500
+#
+#    Hardcore.FlightWarning.MinHeight
+#        Description: Yards above the ground below which no look-ahead warning is given (a dismount that low is harmless).
+#        Default:     5
+#
+#    Hardcore.FlightWarning.AreaCooldown
+#        Description: Seconds before the same no-fly area is warned about again.
+#        Default:     30
+#
+#    Hardcore.FlightWarning.TakeoffReminder
+#        Description: One chat line about no-fly areas when a Hardcore character starts flying in the old world (needs Hardcore.FlightWarning.Enable = 1).
+#        Default:     1 - On
+#                     0 - Off
+#
+#    Hardcore.FlightWarning.TakeoffCooldown
+#        Description: Seconds before the takeoff reminder is shown again.
+#        Default:     600
+#
+#    Hardcore.FlightWarning.SafetyNet
+#        Description: When a Hardcore character flying in the old world crosses into a no-fly area, cast Parachute (45472, the spell Dalaran's no-fly zone uses) just before the core dismounts it, so it floats down. Works without Hardcore.FlightWarning.Enable.
+#        Default:     0 - Off
+#                     1 - On
+#
+#    Hardcore.FlightWarning.SafetyNet.MinHeight
+#        Description: Yards above the ground below which the parachute is not cast.
+#        Default:     10
+#
+#    Hardcore.FlightWarning.SafetyNet.Bots
+#        Description: Also catch Hardcore bots (altbots following their master) with the parachute.
+#        Default:     1 - On
+#                     0 - Off
+#
+
+Hardcore.FlightWarning.Enable = 0
+Hardcore.FlightWarning.LookAhead = "30 60 90"
+Hardcore.FlightWarning.Interval = 500
+Hardcore.FlightWarning.MinHeight = 5
+Hardcore.FlightWarning.AreaCooldown = 30
+Hardcore.FlightWarning.TakeoffReminder = 1
+Hardcore.FlightWarning.TakeoffCooldown = 600
+Hardcore.FlightWarning.SafetyNet = 0
+Hardcore.FlightWarning.SafetyNet.MinHeight = 10
+Hardcore.FlightWarning.SafetyNet.Bots = 1
+
 SelfCrafted.Enable = 1
 SelfCrafted.TitleRewards = ""
 SelfCrafted.XPMultiplier = 1
