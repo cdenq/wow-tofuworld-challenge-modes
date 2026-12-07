@@ -6,7 +6,7 @@
  * What it does, for characters with Hardcore active, on maps 0 and 1, with a flying aura:
  *   - Look-ahead warning (clients only): every Interval ms, samples the area at LookAhead yards ahead along the facing, at the current height, with the same flyable test the core uses; a non-flyable area plays the Dalaran no-fly sound (9417) and shows a center-screen notice plus a chat line, at most once per area per AreaCooldown seconds.
  *   - Takeoff reminder (clients only): one chat line when the character starts flying, at most once per TakeoffCooldown seconds.
- *   - Safety net: OnPlayerUpdateArea runs before the core removes the flying aura; when the new area is not flyable and the character is more than SafetyNet.MinHeight yards above the ground, it casts 45472 Parachute (the spell Dalaran's no-fly zone uses through 58601), whose script turns into the 44795 slow fall once the character falls.
+ *   - Safety net: OnPlayerUpdateArea runs before the core removes the flying aura; when the new area is not flyable and the character is more than SafetyNet.MinHeight yards above the ground, it casts 45472 Parachute (the spell Dalaran's no-fly zone uses through 58601), whose script turns into the 44795 slow fall once the character falls. With SafetyNet.Everyone it catches every character flying on maps 0 and 1 (GMs included), not only Hardcore ones.
  */
 
 #include "ChallengeModes.h"
@@ -50,6 +50,7 @@ namespace
         bool safetyNet = false;
         float safetyMinHeight = 10.0f;
         bool safetyBots = true;
+        bool safetyEveryone = false;
     };
 
     FlightConfig config;
@@ -89,9 +90,14 @@ namespace
         return player->HasIncreaseMountedFlightSpeedAura() || player->HasFlyAura();
     }
 
+    bool IsOldWorldFlyer(Player* player)
+    {
+        return player && player->IsInWorld() && player->IsAlive() && IsOldWorld(player->GetMapId()) && !player->IsInFlight() && HasFlightAura(player);
+    }
+
     bool IsHardcoreFlyer(Player* player)
     {
-        return player && player->IsInWorld() && player->IsAlive() && IsOldWorld(player->GetMapId()) && !player->IsInFlight() && HasFlightAura(player) && sChallengeModes->challengeEnabledForPlayer(SETTING_HARDCORE, player);
+        return IsOldWorldFlyer(player) && sChallengeModes->challengeEnabledForPlayer(SETTING_HARDCORE, player);
     }
 
     // The same test SpellInfo::CheckLocation makes on an area update: the area's record, else the zone's, must carry the flyable flag.
@@ -237,7 +243,9 @@ public:
     // Runs before Player::UpdateArea removes the flying aura (UpdateAreaDependentAuras), so the character is still mounted here.
     void OnPlayerUpdateArea(Player* player, uint32 /*oldArea*/, uint32 newArea) override
     {
-        if (!config.safetyNet || !IsHardcoreFlyer(player))
+        if (!config.safetyNet || !IsOldWorldFlyer(player))
+            return;
+        if (!config.safetyEveryone && !sChallengeModes->challengeEnabledForPlayer(SETTING_HARDCORE, player))
             return;
         if (IsFlyableArea(newArea, player->GetZoneId()))
             return;
@@ -255,7 +263,7 @@ public:
             player->PlayDirectSound(SOUND_NO_FLY_ZONE, player);
             ChatHandler handler(player->GetSession());
             handler.SendNotification("No-fly area: " + name + ". Your parachute opened.");
-            handler.SendSysMessage("|cffff4040Hardcore:|r " + name + " does not allow flying, so you were dismounted. A parachute caught you.");
+            handler.SendSysMessage("|cffff4040No-fly area:|r " + name + " does not allow flying, so you were dismounted. A parachute caught you.");
         }
     }
 };
@@ -277,8 +285,9 @@ public:
         config.safetyNet = sConfigMgr->GetOption<bool>("Hardcore.FlightWarning.SafetyNet", false);
         config.safetyMinHeight = sConfigMgr->GetOption<float>("Hardcore.FlightWarning.SafetyNet.MinHeight", 10.0f);
         config.safetyBots = sConfigMgr->GetOption<bool>("Hardcore.FlightWarning.SafetyNet.Bots", true);
+        config.safetyEveryone = sConfigMgr->GetOption<bool>("Hardcore.FlightWarning.SafetyNet.Everyone", false);
 
-        LOG_INFO("module", "mod-challenge-modes: Hardcore flight warning {} (look-ahead {} point(s), every {} ms, takeoff reminder {}), safety net {} (parachute {}, min height {:.0f} yards, bots {}).", config.enable ? "on" : "off", config.lookAhead.size(), config.intervalMs, config.takeoffReminder ? 1 : 0, config.safetyNet ? "on" : "off", SPELL_PARACHUTE, config.safetyMinHeight, config.safetyBots ? 1 : 0);
+        LOG_INFO("module", "mod-challenge-modes: Hardcore flight warning {} (look-ahead {} point(s), every {} ms, takeoff reminder {}), safety net {} (parachute {}, min height {:.0f} yards, bots {}, everyone {}).", config.enable ? "on" : "off", config.lookAhead.size(), config.intervalMs, config.takeoffReminder ? 1 : 0, config.safetyNet ? "on" : "off", SPELL_PARACHUTE, config.safetyMinHeight, config.safetyBots ? 1 : 0, config.safetyEveryone ? 1 : 0);
     }
 };
 

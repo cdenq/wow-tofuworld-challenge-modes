@@ -225,9 +225,14 @@ Hardcore.BlockedSpells = "19752"
 #        Default:     10
 #
 #    Hardcore.FlightWarning.SafetyNet.Bots
-#        Description: Also catch Hardcore bots (altbots following their master) with the parachute.
+#        Description: Also catch bots (altbots following their master) with the parachute.
 #        Default:     1 - On
 #                     0 - Off
+#
+#    Hardcore.FlightWarning.SafetyNet.Everyone
+#        Description: Catch every character flying in Eastern Kingdoms or Kalimdor with the parachute, GMs included, not only Hardcore ones (needs Hardcore.FlightWarning.SafetyNet = 1). The warnings stay Hardcore only.
+#        Default:     0 - Hardcore characters only
+#                     1 - Everyone
 #
 
 Hardcore.FlightWarning.Enable = 0
@@ -240,6 +245,7 @@ Hardcore.FlightWarning.TakeoffCooldown = 600
 Hardcore.FlightWarning.SafetyNet = 0
 Hardcore.FlightWarning.SafetyNet.MinHeight = 10
 Hardcore.FlightWarning.SafetyNet.Bots = 1
+Hardcore.FlightWarning.SafetyNet.Everyone = 0
 
 SelfCrafted.Enable = 1
 SelfCrafted.TitleRewards = ""
