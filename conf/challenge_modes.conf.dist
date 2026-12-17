@@ -110,8 +110,8 @@ ChallengeModes.Master.RewardMail.Body = "Champion,\n\nHardcore, Self Crafted, Gr
 #
 #    The following challenge modes are available:
 #        Hardcore - Players who die are permanently dead. Nobody can resurrect them, and they cannot cast the spells in Hardcore.BlockedSpells.
-#        SelfCrafted - Players can only equip items they crafted. Exempt: items needed for a quest, starting weapons and gear, tools (fishing poles and profession tools), shirts, tabards, bags, and SelfCrafted.ExemptItems.
-#        ItemQualityLevel - "Green Quality" in game. Players can only equip items up to ItemQualityLevel.MaxQuality.
+#        SelfCrafted - Players can only equip items they crafted. Exempt: items needed for a quest, starting weapons and gear (the current kits and the pre-3.3 kits), tools (fishing poles and profession tools), shirts, tabards, bags, and SelfCrafted.ExemptItems.
+#        ItemQualityLevel - "Green Quality" in game. Players can only equip items up to ItemQualityLevel.MaxQuality. Exempt: bags, quivers, and ItemQualityLevel.ExemptItems.
 #        OneRate - mod-individual-xp sets the personal .xp rate to x1 and locks it while this is active.
 #        QuestXpOnly - "Quest Only" in game. Kills give no XP (the pet keeps its kill XP). mod-individual-xp sets the personal rate to x2 (x1 when OneRate is also active) and locks it, which doubles all other XP. QuestXpOnly.XPMultiplier is an extra factor on non-kill XP (1 = none; 2 would make it x4).
 #        Progression - Turns on mod-individual-progression for the character. Never ends at a level (DisableLevel 0); it ends when the final raid tier is cleared.
@@ -261,7 +261,8 @@ SelfCrafted.RewardMail.Subject = "The Self Crafted challenge"
 SelfCrafted.RewardMail.Body = "Champion,\n\nEvery blade, buckle, and stitch you wore on the road to your full strength was made by your own hands. The artisans of Dalaran speak of little else.\n\nFrom this day you are the Self-Founded. Enclosed are gift boxes, pet boxes, and a little mechanical friend to keep your workshop company. I am told he only breaks things occasionally.\n\n{CODES}\n\nRhonin"
 
 #    SelfCrafted.ExemptItems
-#        Description: Extra item IDs Self Crafted characters may equip, on top of the built-in exemptions. Space or comma separated.
+#        Description: Extra item IDs Self Crafted characters may equip, on top of the built-in exemptions. Space or comma separated. The shrine names these items in the Self Crafted description.
+#        Example:     "38707" (Runed Soulblade, the Death Knight starting runeblade)
 #        Default:     ""
 #
 
@@ -287,6 +288,14 @@ ItemQualityLevel.RewardMail.Body = "Champion,\n\nYou turned your back on the gle
 #
 
 ItemQualityLevel.MaxQuality = 2
+
+#    ItemQualityLevel.ExemptItems
+#        Description: Item IDs Green Quality characters may equip whatever their quality. Space or comma separated. The shrine names these items in the Green Quality description.
+#        Example:     "38707" (Runed Soulblade, the Death Knight starting runeblade)
+#        Default:     ""
+#
+
+ItemQualityLevel.ExemptItems = ""
 
 OneRate.Enable = 1
 OneRate.TitleRewards = ""

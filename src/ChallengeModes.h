@@ -92,9 +92,10 @@ public:
     std::string masterMailBody; // placeholder {CODES}
     std::array<ChallengeDefinition, CHALLENGE_MODE_COUNT> definitions;
     std::unordered_set<uint32> hardcoreBlockedSpells;
-    std::unordered_set<uint32> selfCraftedExtraExemptItems;
+    std::unordered_set<uint32> selfCraftedExtraExemptItems; // SelfCrafted.ExemptItems
+    std::unordered_set<uint32> itemQualityExtraExemptItems; // ItemQualityLevel.ExemptItems
     std::unordered_set<uint32> questNeededItems; // filled at startup from quest_template
-    std::unordered_set<uint32> startingGearItems; // filled at startup from CharStartOutfit.dbc and playercreateinfo_item
+    std::unordered_set<uint32> startingGearItems; // filled at startup from CharStartOutfit.dbc, playercreateinfo_item, and the pre-3.3 starting kits
     std::unordered_set<uint32> professionToolItems; // filled at startup from the Totem fields of every spell
 
     [[nodiscard]] bool enabled() const { return challengesEnabled; }
@@ -110,6 +111,7 @@ public:
     bool hasPersonalXpLock(Player* player) const; // One Rate or Quest Only active
     std::string activeChallengeList(Player* player) const;
     bool isSelfCraftedExempt(ItemTemplate const* proto) const;
+    std::string exemptItemNames(ChallengeModeSettings setting) const; // names of the items in <Mode>.ExemptItems (Self Crafted, Green Quality) as an Oxford-comma list; empty when none
     bool isEquipAllowed(Player* player, Item* item, std::string* reason = nullptr) const;
     void enforceEquipment(Player* player) const;
     // Challenge guild (ChallengeModes.Guild.Id). canJoinChallengeGuild is false, with the reason, when the guild is missing or the character leads a guild that has other members.

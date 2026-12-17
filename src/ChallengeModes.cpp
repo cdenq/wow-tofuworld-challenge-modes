@@ -17,6 +17,7 @@
 #include "Random.h"
 #include "WorldPacket.h"
 #include "WorldSession.h"
+#include <algorithm>
 #include <cctype>
 #include <sstream>
 #include <unordered_map>
@@ -333,6 +334,33 @@ bool ChallengeModes::isSelfCraftedExempt(ItemTemplate const* proto) const
     return selfCraftedExtraExemptItems.count(proto->ItemId) != 0;
 }
 
+std::string ChallengeModes::exemptItemNames(ChallengeModeSettings setting) const
+{
+    std::unordered_set<uint32> const* ids = nullptr;
+    if (setting == SETTING_SELF_CRAFTED)
+        ids = &selfCraftedExtraExemptItems;
+    else if (setting == SETTING_ITEM_QUALITY_LEVEL)
+        ids = &itemQualityExtraExemptItems;
+    if (!ids || ids->empty())
+        return "";
+
+    std::vector<uint32> sorted(ids->begin(), ids->end());
+    std::sort(sorted.begin(), sorted.end());
+    std::vector<std::string> names;
+    for (uint32 id : sorted)
+        if (ItemTemplate const* proto = sObjectMgr->GetItemTemplate(id))
+            names.push_back(proto->Name1);
+
+    std::string list;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        if (i > 0)
+            list += names.size() == 2 ? " and " : (i + 1 == names.size() ? ", and " : ", ");
+        list += names[i];
+    }
+    return list;
+}
+
 bool ChallengeModes::isEquipAllowed(Player* player, Item* item, std::string* reason) const
 {
     if (!player || !item)
@@ -348,7 +376,7 @@ bool ChallengeModes::isEquipAllowed(Player* player, Item* item, std::string* rea
         return false;
     }
 
-    if (challengeEnabledForPlayer(SETTING_ITEM_QUALITY_LEVEL, player) && proto->Class != ITEM_CLASS_CONTAINER && proto->Class != ITEM_CLASS_QUIVER && proto->Quality > itemQualityMax)
+    if (challengeEnabledForPlayer(SETTING_ITEM_QUALITY_LEVEL, player) && proto->Class != ITEM_CLASS_CONTAINER && proto->Class != ITEM_CLASS_QUIVER && proto->Quality > itemQualityMax && !itemQualityExtraExemptItems.count(proto->ItemId))
     {
         if (reason)
             *reason = getDisplayName(SETTING_ITEM_QUALITY_LEVEL);
@@ -726,6 +754,10 @@ void ChallengeModes::validateTcgCodeRewards() const
                     LOG_WARN("module", "mod-challenge-modes: {}.TcgCodeRewards level {} uses reward_group {}, which mod-tcg-vendors b24b511 does not define. Codes are still issued, but the vendor rejects them unless the key exists (check with: python tools/generate_codes.py --list-groups).", def.confName, level, group);
 }
 
+// Every item of the pre-3.3 starting kits: the 104 CharStartOutfit records (IDs 1 to 346) of mod-individual-progression's player_starting_gear.sql, as copied into wow-tofuworld-progression data/sql/world/base/ipp_player_starting_gear.sql.
+// Characters made while those records were live started with these kits (for example the Acolyte's Dagger 20983 and the Neophyte's Mace), and the records are now deleted, so CharStartOutfit.dbc alone no longer lists them.
+static constexpr uint32 PreWrathStartingKitItems[] = { 25, 35, 36, 37, 38, 39, 40, 43, 44, 45, 47, 48, 49, 51, 52, 53, 55, 56, 57, 59, 117, 120, 121, 127, 129, 139, 140, 147, 148, 153, 154, 159, 1395, 1396, 2070, 2092, 2101, 2102, 2105, 2361, 2362, 2504, 2508, 2512, 2516, 3661, 4536, 4540, 4604, 6096, 6097, 6098, 6117, 6118, 6119, 6120, 6121, 6122, 6123, 6124, 6125, 6126, 6127, 6129, 6134, 6135, 6136, 6137, 6138, 6139, 6140, 6144, 6948, 12282, 20857, 20891, 20892, 20893, 20894, 20895, 20896, 20897, 20898, 20899, 20900, 20901, 20980, 20981, 20982, 20983, 23322, 23344, 23345, 23346, 23347, 23348, 23473, 23474, 23475, 23476, 23477, 23478, 23479, 24143, 24145, 24146, 25861, 28979 };
+
 void ChallengeModes::buildStartupData()
 {
     questNeededItems.clear();
@@ -753,6 +785,8 @@ void ChallengeModes::buildStartupData()
             if (itemId > 0)
                 startingGearItems.insert(uint32(itemId));
     }
+    for (uint32 itemId : PreWrathStartingKitItems)
+        startingGearItems.insert(itemId);
     for (uint32 race = 1; race < 32; ++race) // GetPlayerInfo returns null past the last race
     {
         for (uint32 cls = 1; cls < MAX_CLASSES; ++cls)
@@ -962,6 +996,7 @@ private:
 
         LoadIdSet(sChallengeModes->hardcoreBlockedSpells, sConfigMgr->GetOption<std::string>("Hardcore.BlockedSpells", "19752"));
         LoadIdSet(sChallengeModes->selfCraftedExtraExemptItems, sConfigMgr->GetOption<std::string>("SelfCrafted.ExemptItems", ""));
+        LoadIdSet(sChallengeModes->itemQualityExtraExemptItems, sConfigMgr->GetOption<std::string>("ItemQualityLevel.ExemptItems", ""));
     }
 };
 
@@ -1554,6 +1589,13 @@ private:
         return player->GetPlayerSetting(SETTING_SOURCE, settingIndex).value;
     }
 
+    // " Also allowed: <items>." for the items in the mode's ExemptItems key, or nothing.
+    static std::string AlsoAllowed(ChallengeModeSettings setting)
+    {
+        std::string names = sChallengeModes->exemptItemNames(setting);
+        return names.empty() ? std::string() : " Also allowed: " + names + ".";
+    }
+
     static std::string Describe(ChallengeModeSettings setting)
     {
         switch (setting)
@@ -1561,9 +1603,9 @@ private:
             case SETTING_HARDCORE:
                 return "Hardcore: if you die, this character is dead for good. Ends at level 80.";
             case SETTING_SELF_CRAFTED:
-                return "Self Crafted: you can only equip items you crafted yourself. Exempt: items needed for a quest, starting weapons and gear, tools such as fishing poles, shirts, tabards, and bags. Ends at level 80.";
+                return "Self Crafted: you can only equip items you crafted yourself. Exempt: items needed for a quest, starting weapons and gear, tools such as fishing poles, shirts, tabards, and bags." + AlsoAllowed(setting) + " Ends at level 80.";
             case SETTING_ITEM_QUALITY_LEVEL:
-                return "Green Quality: you can only equip items of green (Uncommon) quality or lower. Ends at level 80.";
+                return "Green Quality: you can only equip items of green (Uncommon) quality or lower. Exempt: bags and quivers." + AlsoAllowed(setting) + " Ends at level 80.";
             case SETTING_ONE_RATE:
                 return "One Rate: your personal XP rate (.xp) is set to x1 and locked. Ends at level 80.";
             case SETTING_QUEST_XP_ONLY:
