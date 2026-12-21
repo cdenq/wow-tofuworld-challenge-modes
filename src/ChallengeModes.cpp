@@ -501,6 +501,47 @@ void ChallengeModes::scheduleEquipmentCheck(Player* player) const
     }, 100ms);
 }
 
+// " Also allowed: <items>." for the items in the mode's ExemptItems key, or nothing.
+static std::string AlsoAllowed(ChallengeModeSettings setting)
+{
+    std::string names = sChallengeModes->exemptItemNames(setting);
+    return names.empty() ? std::string() : " Also allowed: " + names + ".";
+}
+
+std::string ChallengeModes::describe(ChallengeModeSettings setting) const
+{
+    switch (setting)
+    {
+        case SETTING_HARDCORE:
+            return "Hardcore: if you die, this character is dead for good. Ends at level 80.";
+        case SETTING_SELF_CRAFTED:
+            return "Self Crafted: you can only equip items you crafted yourself. Exempt: items needed for a quest, starting weapons and gear, tools such as fishing poles, shirts, tabards, and bags." + AlsoAllowed(setting) + " Ends at level 80.";
+        case SETTING_ITEM_QUALITY_LEVEL:
+            return "Green Quality: you can only equip items of green (Uncommon) quality or lower. Exempt: bags and quivers." + AlsoAllowed(setting) + " Ends at level 80.";
+        case SETTING_ONE_RATE:
+            return "One Rate: your personal XP rate (.xp) is set to x1 and locked. Ends at level 80.";
+        case SETTING_QUEST_XP_ONLY:
+            return "Quest Only: kills give you no XP (your pet still gets its kill XP). Your personal XP rate (.xp) is set to x2 and locked, or stays x1 if One Rate is also on, so quests, exploration, and other XP are doubled. Ends at level 80.";
+        case SETTING_PROGRESSION:
+            return "Progression: the world opens up raid tier by raid tier, starting in Classic, and your level cap rises as you clear each tier. Rewards at level 80. Ends when you clear the final raid tier.";
+        case SETTING_SEMI_HARDCORE:
+            return "Semi-Hardcore: dying destroys your worn gear and gold.";
+        case SETTING_SLOW_XP_GAIN:
+            return "Slow XP: you receive reduced XP.";
+        case SETTING_VERY_SLOW_XP_GAIN:
+            return "Very Slow XP: you receive greatly reduced XP.";
+        case SETTING_IRON_MAN:
+            return "Iron Man: white gear only, no talents, professions, or grouping.";
+        default:
+            return "";
+    }
+}
+
+std::string ChallengeModes::describeGroupRule(ChallengeModeSettings setting) const
+{
+    return setting == SETTING_PROGRESSION ? "" : "While it is active you can only group with other challenge characters.";
+}
+
 bool ChallengeModes::isCompleted(Player* player, ChallengeModeSettings setting) const
 {
     if (!player || !IsChallengeIndex(setting))
@@ -1589,42 +1630,6 @@ private:
         return player->GetPlayerSetting(SETTING_SOURCE, settingIndex).value;
     }
 
-    // " Also allowed: <items>." for the items in the mode's ExemptItems key, or nothing.
-    static std::string AlsoAllowed(ChallengeModeSettings setting)
-    {
-        std::string names = sChallengeModes->exemptItemNames(setting);
-        return names.empty() ? std::string() : " Also allowed: " + names + ".";
-    }
-
-    static std::string Describe(ChallengeModeSettings setting)
-    {
-        switch (setting)
-        {
-            case SETTING_HARDCORE:
-                return "Hardcore: if you die, this character is dead for good. Ends at level 80.";
-            case SETTING_SELF_CRAFTED:
-                return "Self Crafted: you can only equip items you crafted yourself. Exempt: items needed for a quest, starting weapons and gear, tools such as fishing poles, shirts, tabards, and bags." + AlsoAllowed(setting) + " Ends at level 80.";
-            case SETTING_ITEM_QUALITY_LEVEL:
-                return "Green Quality: you can only equip items of green (Uncommon) quality or lower. Exempt: bags and quivers." + AlsoAllowed(setting) + " Ends at level 80.";
-            case SETTING_ONE_RATE:
-                return "One Rate: your personal XP rate (.xp) is set to x1 and locked. Ends at level 80.";
-            case SETTING_QUEST_XP_ONLY:
-                return "Quest Only: kills give you no XP (your pet still gets its kill XP). Your personal XP rate (.xp) is set to x2 and locked, or stays x1 if One Rate is also on, so quests, exploration, and other XP are doubled. Ends at level 80.";
-            case SETTING_PROGRESSION:
-                return "Progression: the world opens up raid tier by raid tier, starting in Classic, and your level cap rises as you clear each tier. Rewards at level 80. Ends when you clear the final raid tier.";
-            case SETTING_SEMI_HARDCORE:
-                return "Semi-Hardcore: dying destroys your worn gear and gold.";
-            case SETTING_SLOW_XP_GAIN:
-                return "Slow XP: you receive reduced XP.";
-            case SETTING_VERY_SLOW_XP_GAIN:
-                return "Very Slow XP: you receive greatly reduced XP.";
-            case SETTING_IRON_MAN:
-                return "Iron Man: white gear only, no talents, professions, or grouping.";
-            default:
-                return "";
-        }
-    }
-
     static bool Offerable(Player* player, ChallengeModeSettings setting)
     {
         if (!sChallengeModes->challengeEnabled(setting) || playerSettingEnabled(player, setting))
@@ -1886,9 +1891,9 @@ public:
         {
             if (!Offerable(player, setting))
                 continue;
-            std::string popup = Describe(setting);
-            if (setting != SETTING_PROGRESSION)
-                popup += "\n\nWhile it is active you can only group with other challenge characters.";
+            std::string popup = sChallengeModes->describe(setting);
+            if (std::string const groupRule = sChallengeModes->describeGroupRule(setting); !groupRule.empty())
+                popup += "\n\n" + groupRule;
             popup += "\n\nAccept to see the rewards. Nothing is taken yet.";
             AddGossipItemFor(player, GOSSIP_ICON_CHAT, sChallengeModes->getDisplayName(setting), 0, ACTION_SHOW_REWARDS + setting, popup, 0, false);
         }

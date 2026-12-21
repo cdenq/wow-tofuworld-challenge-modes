@@ -111,6 +111,9 @@ public:
     bool hasPersonalXpLock(Player* player) const; // One Rate or Quest Only active
     std::string activeChallengeList(Player* player) const;
     bool isSelfCraftedExempt(ItemTemplate const* proto) const;
+    // The shrine's rules text ("Hardcore: if you die, ..."), and its grouping sentence (empty for Progression). mod-forever-journal shows the same text.
+    std::string describe(ChallengeModeSettings setting) const;
+    std::string describeGroupRule(ChallengeModeSettings setting) const;
     std::string exemptItemNames(ChallengeModeSettings setting) const; // names of the items in <Mode>.ExemptItems (Self Crafted, Green Quality) as an Oxford-comma list; empty when none
     bool isEquipAllowed(Player* player, Item* item, std::string* reason = nullptr) const;
     void enforceEquipment(Player* player) const;
