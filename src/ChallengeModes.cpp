@@ -43,7 +43,27 @@ namespace
         SETTING_SEMI_HARDCORE, SETTING_SLOW_XP_GAIN, SETTING_VERY_SLOW_XP_GAIN, SETTING_IRON_MAN
     };
 
-    std::string const NO_GROUP_MESSAGE = "Characters on a challenge (other than Progression) can only group with other challenge characters. You cannot fill your group with random bots while on a challenge: make alts on the same challenges, log them in, and party with them instead.";
+    // The five challenges that end at level 80, or, on a full run (all five plus Progression), when the final raid is beaten.
+    std::array<ChallengeModeSettings, 5> const FULL_RUN_CHALLENGES = { SETTING_HARDCORE, SETTING_SELF_CRAFTED, SETTING_ITEM_QUALITY_LEVEL, SETTING_ONE_RATE, SETTING_QUEST_XP_ONLY };
+
+    constexpr uint8 FULL_RUN_LEVEL = 80;
+    constexpr uint32 FINAL_RAID_QUEST = 66018; // mod-individual-progression's hidden quest for its last stage (18, Halion)
+    // mod-individual-progression sets index 0 of this source once it has really applied Progression (IndividualProgression.Tofu.InitSettingSource). Until then the character still holds the 18 stage quests of a character without Progression.
+    std::string const PROGRESSION_INIT_SOURCE = "mod-tofu-progression";
+    constexpr uint32 FULL_RUN_ACHIEVEMENT = 60299; // Making the Impossible Possible
+    constexpr uint32 FULL_RUN_CRITERION_ASSET = 16000000 + 60656; // the made-up creature ID on its criterion 60656, which only this module advances
+
+    // Values of SETTING_FULL_RUN_CREDIT.
+    constexpr uint32 FULL_RUN_CREDIT_OWED = 1;
+    constexpr uint32 FULL_RUN_CREDIT_GIVEN = 2;
+
+    std::string NoGroupMessage()
+    {
+        std::string text = "Characters on a challenge (other than Progression) can only group with other challenge characters.";
+        if (sChallengeModes->fullRunEnabled)
+            text += " On a full run, from level 80, they can also group with characters that have finished a challenge.";
+        return text + " You cannot fill your group with random bots while on a challenge: make alts on the same challenges, log them in, and party with them instead.";
+    }
 
     void SendSys(Player* player, std::string const& text)
     {
@@ -291,6 +311,143 @@ bool ChallengeModes::hasRestrictingChallenge(Player* player) const
     return false;
 }
 
+// Reads player settings only, so it needs no header of mod-individual-progression. Nothing in a level-up turns one of the six settings on, and the first challenge to end turns one off, so every challenge gets the same answer in one level-up, whatever the hook order.
+bool ChallengeModes::isFullRun(Player* player) const
+{
+    if (!player || !enabled() || !fullRunEnabled || !challengeEnabledForPlayer(SETTING_PROGRESSION, player))
+        return false;
+    if (!player->GetPlayerSetting(PROGRESSION_INIT_SOURCE, 0).value)
+        return false;
+    for (ChallengeModeSettings setting : FULL_RUN_CHALLENGES)
+        if (!challengeEnabledForPlayer(setting, player) || isCompleted(player, setting))
+            return false;
+    return true;
+}
+
+bool ChallengeModes::canGroupTogether(Player* first, Player* second) const
+{
+    bool const firstRestricted = hasRestrictingChallenge(first);
+    if (firstRestricted == hasRestrictingChallenge(second))
+        return true;
+    Player* restricted = firstRestricted ? first : second;
+    Player* other = firstRestricted ? second : first;
+    return restricted->GetLevel() >= FULL_RUN_LEVEL && isFullRun(restricted) && other->GetPlayerSetting(SETTING_SOURCE, SETTING_COMPLETED).value != 0;
+}
+
+bool ChallengeModes::rewardsPaid(Player* player, ChallengeModeSettings setting) const
+{
+    return player && IsChallengeIndex(setting) && (player->GetPlayerSetting(SETTING_SOURCE, SETTING_REWARDS_PAID).value & (1u << setting)) != 0;
+}
+
+void ChallengeModes::setRewardsPaid(Player* player, ChallengeModeSettings setting, bool paid) const
+{
+    if (!player || !IsChallengeIndex(setting) || rewardsPaid(player, setting) == paid)
+        return;
+    uint32 const mask = player->GetPlayerSetting(SETTING_SOURCE, SETTING_REWARDS_PAID).value;
+    player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_REWARDS_PAID, paid ? mask | (1u << setting) : mask & ~(1u << setting));
+}
+
+uint8 ChallengeModes::lastRewardLevel(ChallengeModeSettings setting) const
+{
+    ChallengeDefinition const* def = getDefinition(setting);
+    if (!def)
+        return 0;
+    if (def->disableLevel)
+        return uint8(std::min<uint32>(def->disableLevel, 255));
+    uint8 last = 0;
+    auto check = [&last](auto const& rewards)
+    {
+        if (!rewards.empty())
+            last = std::max(last, rewards.rbegin()->first);
+    };
+    check(def->titleRewards);
+    check(def->talentRewards);
+    check(def->itemRewards);
+    check(def->goldRewards);
+    check(def->achievementRewards);
+    check(def->tcgCodeRewards);
+    return last;
+}
+
+void ChallengeModes::endChallenge(Player* player, ChallengeModeSettings setting) const
+{
+    player->UpdatePlayerSetting(SETTING_SOURCE, setting, 0);
+    setRewardsPaid(player, setting, false);
+    markCompleted(player, setting);
+}
+
+void ChallengeModes::settleFullRun(Player* player) const
+{
+    if (!player || !enabled())
+        return;
+
+    // A dead Hardcore character stays dead: nothing ends or completes for it any more.
+    if (challengeEnabledForPlayer(SETTING_HARDCORE, player) && player->GetPlayerSetting(SETTING_SOURCE, HARDCORE_DEAD).value)
+        return;
+
+    bool const fullRun = isFullRun(player);
+    bool const beaten = fullRun && player->GetLevel() >= FULL_RUN_LEVEL && player->IsQuestRewarded(FINAL_RAID_QUEST);
+    if (!fullRun || beaten)
+    {
+        bool wasHeld = false;
+        std::string ended;
+        for (ChallengeModeSettings setting : FULL_RUN_CHALLENGES)
+        {
+            if (!challengeEnabledForPlayer(setting, player))
+                continue;
+            uint32 const disableLevel = getDisableLevel(setting);
+            if (!beaten && (!disableLevel || disableLevel > player->GetLevel()))
+                continue;
+            // Only a level set while the character was offline gets here unpaid.
+            if (rewardsPaid(player, setting))
+                wasHeld = true;
+            else if (uint8 const last = lastRewardLevel(setting); last && !isCompleted(player, setting))
+                grantLevelRewards(player, setting, last);
+            endChallenge(player, setting);
+            ended += (ended.empty() ? "" : ", ") + getDisplayName(setting);
+        }
+        if (beaten)
+        {
+            player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_FULL_RUN_CREDIT, FULL_RUN_CREDIT_OWED);
+            LOG_INFO("module", "mod-challenge-modes: {} (guid {}) finished a full run.", player->GetName(), player->GetGUID().GetCounter());
+            SendSys(player, "You have beaten the final raid with all five challenges and Progression on. Your full run is complete, and every challenge restriction is lifted.");
+        }
+        else if (!ended.empty())
+            SendSys(player, (wasHeld ? "You are no longer on a full run. " : "") + std::string("Challenges complete: ") + ended + ". Their restrictions are lifted.");
+        if (!ended.empty() && !hasRestrictingChallenge(player))
+            SendSys(player, "You have no challenges left that limit grouping. You can group with anyone.");
+    }
+
+    creditFullRun(player);
+}
+
+// The core ignores achievement progress in GM mode, so the credit stays owed until the achievement is really there; every login tries again.
+void ChallengeModes::creditFullRun(Player* player) const
+{
+    if (player->GetPlayerSetting(SETTING_SOURCE, SETTING_FULL_RUN_CREDIT).value != FULL_RUN_CREDIT_OWED)
+        return;
+    if (!player->HasAchieved(FULL_RUN_ACHIEVEMENT))
+        player->UpdateAchievementCriteria(ACHIEVEMENT_CRITERIA_TYPE_KILL_CREATURE, FULL_RUN_CRITERION_ASSET, 1);
+    if (player->HasAchieved(FULL_RUN_ACHIEVEMENT))
+        player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_FULL_RUN_CREDIT, FULL_RUN_CREDIT_GIVEN);
+}
+
+void ChallengeModes::scheduleFullRunCheck(Player* player, bool reachedLevel, Milliseconds delay) const
+{
+    if (!player)
+        return;
+    ObjectGuid const guid = player->GetGUID();
+    player->m_Events.AddEventAtOffset([guid, reachedLevel]()
+    {
+        Player* target = ObjectAccessor::FindPlayer(guid);
+        if (!target)
+            return;
+        sChallengeModes->settleFullRun(target);
+        if (reachedLevel && target->GetLevel() >= FULL_RUN_LEVEL && sChallengeModes->isFullRun(target))
+            SendSys(target, "You are level 80 on a full run. Your level 80 rewards are yours, but all five challenges stay on until you beat the final raid (Halion): a Hardcore death still ends this character. You can now also group with characters that have finished a challenge.");
+    }, delay);
+}
+
 std::string ChallengeModes::activeChallengeList(Player* player) const
 {
     std::string list;
@@ -503,22 +660,28 @@ static std::string AlsoAllowed(ChallengeModeSettings setting)
     return names.empty() ? std::string() : " Also allowed: " + names + ".";
 }
 
+// How a challenge ends, for the five that end at level 80.
+static std::string EndsText()
+{
+    return sChallengeModes->fullRunEnabled ? " Ends at level 80, or on a full run (all five challenges and Progression) when you beat the final raid." : " Ends at level 80.";
+}
+
 std::string ChallengeModes::describe(ChallengeModeSettings setting) const
 {
     switch (setting)
     {
         case SETTING_HARDCORE:
-            return "Hardcore: if you die, this character is dead for good. Ends at level 80.";
+            return "Hardcore: if you die, this character is dead for good." + EndsText();
         case SETTING_SELF_CRAFTED:
-            return "Self Crafted: you can only equip items you crafted yourself. Exempt: items needed for a quest, starting weapons and gear, tools such as fishing poles, shirts, tabards, and bags." + AlsoAllowed(setting) + " Ends at level 80.";
+            return "Self Crafted: you can only equip items you crafted yourself. Exempt: items needed for a quest, starting weapons and gear, tools such as fishing poles, shirts, tabards, and bags." + AlsoAllowed(setting) + EndsText();
         case SETTING_ITEM_QUALITY_LEVEL:
-            return "Green Quality: you can only equip items of green (Uncommon) quality or lower. Exempt: bags and quivers." + AlsoAllowed(setting) + " Ends at level 80.";
+            return "Green Quality: you can only equip items of green (Uncommon) quality or lower. Exempt: bags and quivers." + AlsoAllowed(setting) + EndsText();
         case SETTING_ONE_RATE:
-            return "One Rate: your personal XP rate (.xp) is set to x1 and locked. Ends at level 80.";
+            return "One Rate: your personal XP rate (.xp) is set to x1 and locked." + EndsText();
         case SETTING_QUEST_XP_ONLY:
-            return "Quest Only: only quests give you XP. Kills, exploration, battlegrounds, and Dungeon Finder rewards give none (your pet still gets its kill XP). Your personal XP rate (.xp) stays yours to pick. Ends at level 80.";
+            return "Quest Only: only quests give you XP. Kills, exploration, battlegrounds, and Dungeon Finder rewards give none (your pet still gets its kill XP). Your personal XP rate (.xp) stays yours to pick." + EndsText();
         case SETTING_PROGRESSION:
-            return "Progression: the world opens up raid tier by raid tier, starting in Classic, and your level cap rises as you clear each tier. Rewards at level 80. Ends when you clear the final raid tier.";
+            return std::string("Progression: the world opens up raid tier by raid tier, starting in Classic, and your level cap rises as you clear each tier. Rewards at level 80. Ends when you clear the final raid tier.") + (fullRunEnabled ? " Take it with the five other challenges for a full run: their rules then stay past level 80, until you beat the final raid." : "");
         case SETTING_SEMI_HARDCORE:
             return "Semi-Hardcore: dying destroys your worn gear and gold.";
         case SETTING_SLOW_XP_GAIN:
@@ -534,7 +697,10 @@ std::string ChallengeModes::describe(ChallengeModeSettings setting) const
 
 std::string ChallengeModes::describeGroupRule(ChallengeModeSettings setting) const
 {
-    return setting == SETTING_PROGRESSION ? "" : "While it is active you can only group with other challenge characters.";
+    if (setting == SETTING_PROGRESSION)
+        return "";
+    std::string const text = "While it is active you can only group with other challenge characters.";
+    return text + (fullRunEnabled ? " On a full run, from level 80, you can also group with characters that have finished a challenge." : "");
 }
 
 bool ChallengeModes::isCompleted(Player* player, ChallengeModeSettings setting) const
@@ -1006,6 +1172,7 @@ private:
 
         sChallengeModes->groupRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.GroupRestriction", true);
         sChallengeModes->enforceEquipmentEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.EnforceEquipment", true);
+        sChallengeModes->fullRunEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.FullRun.Enable", true);
         sChallengeModes->blockDeathKnightSkip = sConfigMgr->GetOption<bool>("ChallengeModes.BlockDeathKnightSkip", true);
         sChallengeModes->challengeGuildId = sConfigMgr->GetOption<uint32>("ChallengeModes.Guild.Id", 0);
         sChallengeModes->blockGuildLeave = sConfigMgr->GetOption<bool>("ChallengeModes.Guild.BlockLeave", false);
@@ -1053,7 +1220,7 @@ public:
         amount *= sChallengeModes->getXpBonusForChallenge(settingName);
     }
 
-    // Rewards every level crossed (a Level-Up Token or a GM command can skip levels), then ends the challenge at its DisableLevel.
+    // Rewards every level crossed (a Level-Up Token or a GM command can skip levels), then ends the challenge at its DisableLevel. On a full run it stays on until the final raid is beaten (settleFullRun).
     void OnPlayerLevelChanged(Player* player, uint8 oldlevel) override
     {
         if (!sChallengeModes->challengeEnabledForPlayer(settingName, player))
@@ -1062,14 +1229,19 @@ public:
         }
 
         uint8 const level = player->GetLevel();
-        for (uint32 rewardLevel = uint32(oldlevel) + 1; rewardLevel <= level; ++rewardLevel)
-            sChallengeModes->grantLevelRewards(player, settingName, uint8(rewardLevel));
+        // A challenge that stays on past its last reward level (a full run, Progression) is paid once: a GM who lowers and raises the level does not pay it again.
+        if (!sChallengeModes->rewardsPaid(player, settingName))
+        {
+            for (uint32 rewardLevel = uint32(oldlevel) + 1; rewardLevel <= level; ++rewardLevel)
+                sChallengeModes->grantLevelRewards(player, settingName, uint8(rewardLevel));
+            if (uint8 const last = sChallengeModes->lastRewardLevel(settingName); last && oldlevel < last && last <= level)
+                sChallengeModes->setRewardsPaid(player, settingName, true);
+        }
 
         uint32 const disableLevel = sChallengeModes->getDisableLevel(settingName);
-        if (disableLevel && disableLevel <= level)
+        if (disableLevel && disableLevel <= level && !sChallengeModes->isFullRun(player))
         {
-            player->UpdatePlayerSetting(SETTING_SOURCE, settingName, 0);
-            sChallengeModes->markCompleted(player, settingName);
+            sChallengeModes->endChallenge(player, settingName);
             SendSys(player, "Challenge complete: " + sChallengeModes->getDisplayName(settingName) + ". Its restrictions are lifted.");
             if (!sChallengeModes->hasRestrictingChallenge(player))
                 SendSys(player, "You have no challenges left that limit grouping. You can group with anyone.");
@@ -1415,6 +1587,19 @@ public:
             sChallengeModes->grantMasterReward(player);
     }
 
+    void OnPlayerLevelChanged(Player* player, uint8 oldlevel) override
+    {
+        if (oldlevel < FULL_RUN_LEVEL && player->GetLevel() >= FULL_RUN_LEVEL && sChallengeModes->isFullRun(player))
+            sChallengeModes->scheduleFullRunCheck(player, true);
+    }
+
+    // The final stage can be rewarded inside a kill or in the middle of mod-individual-progression's own update, so the full run is settled on the player's next update.
+    void OnPlayerCompleteQuest(Player* player, Quest const* quest) override
+    {
+        if (sChallengeModes->enabled() && quest && quest->GetQuestId() == FINAL_RAID_QUEST && sChallengeModes->hasRestrictingChallenge(player))
+            sChallengeModes->scheduleFullRunCheck(player);
+    }
+
     void OnPlayerLogin(Player* player) override
     {
         if (!sChallengeModes->enabled())
@@ -1422,6 +1607,9 @@ public:
         std::string const list = sChallengeModes->activeChallengeList(player);
         if (!list.empty())
             SendSys(player, "Active challenges: " + list + ".");
+        // Runs after every login hook, so mod-individual-progression has applied the character's Progression by then, and after the client has loaded, so that it hears of the achievement.
+        if (sChallengeModes->hasRestrictingChallenge(player) || player->GetPlayerSetting(SETTING_SOURCE, SETTING_FULL_RUN_CREDIT).value == FULL_RUN_CREDIT_OWED)
+            sChallengeModes->scheduleFullRunCheck(player, false, 2s);
         // Challenge characters that took their challenge before the guild rule (or were removed from the guild) are moved at login. GM accounts are not, so a GM can leave for good.
         if (sChallengeModes->challengeGuildId && player->GetSession() && player->GetSession()->GetSecurity() == SEC_PLAYER && IsPlayerMadeCharacter(player) && sChallengeModes->hasRestrictingChallenge(player) && player->GetGuildId() != sChallengeModes->challengeGuildId)
             sChallengeModes->moveToChallengeGuild(player);
@@ -1436,9 +1624,9 @@ public:
         Player* invitee = ObjectAccessor::FindPlayerByName(membername, false);
         if (!invitee)
             return true; // the core reports the missing player itself
-        if (sChallengeModes->hasRestrictingChallenge(player) == sChallengeModes->hasRestrictingChallenge(invitee))
+        if (sChallengeModes->canGroupTogether(player, invitee))
             return true;
-        SendSys(player, NO_GROUP_MESSAGE);
+        SendSys(player, NoGroupMessage());
         return false;
     }
 
@@ -1446,15 +1634,14 @@ public:
     {
         if (!sChallengeModes->enabled() || !sChallengeModes->groupRestriction || !group || group->isBGGroup() || group->isBFGroup())
             return true;
-        bool const restricted = sChallengeModes->hasRestrictingChallenge(player);
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
             if (!member || member == player)
                 continue;
-            if (sChallengeModes->hasRestrictingChallenge(member) != restricted)
+            if (!sChallengeModes->canGroupTogether(player, member))
             {
-                SendSys(player, NO_GROUP_MESSAGE);
+                SendSys(player, NoGroupMessage());
                 return false;
             }
         }
@@ -1479,8 +1666,8 @@ public:
         if (!anyRestricted)
             return true;
         if (group && group->GetMembersCount() >= MAXGROUPSIZE)
-            return true; // a full party of challenge characters (the grouping rule guarantees every member is one)
-        SendSys(player, "Characters on a challenge (other than Progression) can only use the Dungeon Finder as a full party of five challenge characters, because the Dungeon Finder fills empty slots with other players and bots.");
+            return true; // a full party (the grouping rule already checked every member)
+        SendSys(player, "Characters on a challenge (other than Progression) can only use the Dungeon Finder as a full party of five, because the Dungeon Finder fills empty slots with other players and bots.");
         return false;
     }
 };
@@ -1498,14 +1685,13 @@ public:
         Player* added = ObjectAccessor::FindConnectedPlayer(guid);
         if (!added)
             return;
-        bool const restricted = sChallengeModes->hasRestrictingChallenge(added);
         bool mismatch = false;
         for (GroupReference* ref = group->GetFirstMember(); ref; ref = ref->next())
         {
             Player* member = ref->GetSource();
             if (!member || member == added)
                 continue;
-            if (sChallengeModes->hasRestrictingChallenge(member) != restricted)
+            if (!sChallengeModes->canGroupTogether(added, member))
             {
                 mismatch = true;
                 break;
@@ -1525,10 +1711,10 @@ public:
             if (!current || current->isBGGroup() || current->isBFGroup())
                 return;
             current->RemoveMember(guid, GROUP_REMOVEMETHOD_DEFAULT);
-            SendSys(target, NO_GROUP_MESSAGE);
+            SendSys(target, NoGroupMessage());
             if (leaderGuid != guid)
                 if (Player* leader = ObjectAccessor::FindConnectedPlayer(leaderGuid))
-                    SendSys(leader, target->GetName() + " was removed from your group. " + NO_GROUP_MESSAGE);
+                    SendSys(leader, target->GetName() + " was removed from your group. " + NoGroupMessage());
         }, 100ms);
     }
 };
@@ -1877,6 +2063,9 @@ public:
                 masterRewards.push_back("a redemption code for " + TcgItemName(group));
             text += "\n\nEarn all " + std::to_string(count) + " challenge achievements on one character for " + JoinList(masterRewards) + ".";
         }
+
+        if (sChallengeModes->fullRunEnabled && sAchievementStore.LookupEntry(FULL_RUN_ACHIEVEMENT))
+            text += "\n\nTake all five challenges and Progression together, and keep their rules until you beat the final raid, for " + AchievementWithTitle(FULL_RUN_ACHIEVEMENT) + ".";
         return text;
     }
 
@@ -1973,14 +2162,19 @@ public:
             player->UpdatePlayerSetting(SETTING_SOURCE, setting, 1);
         }
 
+        // A newly taken challenge is owed its rewards
+        sChallengeModes->setRewardsPaid(player, setting, false);
         SendSys(player, "Challenge enabled: " + sChallengeModes->getDisplayName(setting) + ".");
         if (setting != SETTING_PROGRESSION)
             sChallengeModes->moveToChallengeGuild(player);
         // mod-individual-xp sets the rate itself at the next XP gain or login; this tells the player now
+        std::string const until = sChallengeModes->fullRunEnabled ? "until level 80 (on a full run, until you beat the final raid)." : "until level 80.";
         if (setting == SETTING_ONE_RATE)
-            SendSys(player, "Your XP rate is now locked at x1 by your One Rate challenge until level 80.");
+            SendSys(player, "Your XP rate is now locked at x1 by your One Rate challenge " + until);
         else if (setting == SETTING_QUEST_XP_ONLY)
-            SendSys(player, "From now on only quests give you XP, until level 80.");
+            SendSys(player, "From now on only quests give you XP, " + until);
+        if (sChallengeModes->isFullRun(player))
+            SendSys(player, "All five challenges and Progression are on: this is a full run. Level 80 pays its rewards, but every rule stays until you beat the final raid.");
         if ((setting == SETTING_SELF_CRAFTED || setting == SETTING_ITEM_QUALITY_LEVEL) && sChallengeModes->enforceEquipmentEnabled)
             sChallengeModes->scheduleEquipmentCheck(player);
         return true;

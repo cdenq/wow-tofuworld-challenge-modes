@@ -32,7 +32,9 @@ enum ChallengeModeSettings
     HARDCORE_DEAD              = 8, // state flag, not a challenge
     SETTING_ONE_RATE           = 9, // Tofu Worldview
     SETTING_PROGRESSION        = 10, // Tofu Worldview: read by mod-individual-progression (IndividualProgression.Tofu.ModeSettingIndex)
-    SETTING_COMPLETED          = 11  // state flag: bitmask (1 << challenge index) of challenges finished at their DisableLevel
+    SETTING_COMPLETED          = 11, // state flag: bitmask (1 << challenge index) of challenges finished at their DisableLevel, or on a full run when the final raid was beaten
+    SETTING_REWARDS_PAID       = 12, // state flag: bitmask (1 << challenge index) of challenges that are still on after paying their last level's rewards (a full run past level 80, Progression)
+    SETTING_FULL_RUN_CREDIT    = 13  // state flag: 0 none, 1 the achievement for a finished full run is owed (GM mode blocked it, retried at login), 2 given
 };
 
 constexpr uint8 CHALLENGE_MODE_COUNT = 11; // indexes 0 to 10; HARDCORE_DEAD (8) is skipped wherever modes are iterated
@@ -77,6 +79,7 @@ public:
     bool challengesEnabled = false;
     bool groupRestriction = true;
     bool enforceEquipmentEnabled = true;
+    bool fullRunEnabled = true; // ChallengeModes.FullRun.Enable: all five challenges and Progression together stay on past level 80 until the final raid is beaten
     bool blockDeathKnightSkip = true; // ChallengeModes.BlockDeathKnightSkip: challenge characters cannot use mod-skip-dk-starting-area's skip at the Lich King
     uint32 challengeGuildId = 0; // ChallengeModes.Guild.Id: guild that challenge characters are moved into (0 = off)
     bool blockGuildLeave = false; // ChallengeModes.Guild.BlockLeave: non-GM challenge characters cannot /gquit that guild
@@ -108,6 +111,18 @@ public:
 
     // Tofu Worldview rules shared by several scripts
     bool hasRestrictingChallenge(Player* player) const; // any active challenge other than Progression
+    // A full run: Hardcore, Self Crafted, Green Quality, One Rate, Quest Only, and Progression (really applied) all on, at any level, and none of the five finished before.
+    bool isFullRun(Player* player) const;
+    // Two characters may share a group when both or neither are restricted, or when one is on a full run at level 80 and the other has finished a challenge.
+    bool canGroupTogether(Player* first, Player* second) const;
+    // Ends the five challenges when a full run beat the final raid, or when a character past their DisableLevel is not on a full run (any more), then gives the full run's achievement if it is owed. Call it through scheduleFullRunCheck.
+    void settleFullRun(Player* player) const;
+    void creditFullRun(Player* player) const;
+    void scheduleFullRunCheck(Player* player, bool reachedLevel = false, Milliseconds delay = 100ms) const; // settleFullRun on the player's next update; reachedLevel also tells a full run what level 80 means for it
+    void endChallenge(Player* player, ChallengeModeSettings setting) const; // clears the setting and records it as completed
+    bool rewardsPaid(Player* player, ChallengeModeSettings setting) const;
+    void setRewardsPaid(Player* player, ChallengeModeSettings setting, bool paid) const;
+    [[nodiscard]] uint8 lastRewardLevel(ChallengeModeSettings setting) const; // the DisableLevel, or the highest level with a reward for a challenge without one
     std::string activeChallengeList(Player* player) const;
     bool isSelfCraftedExempt(ItemTemplate const* proto) const;
     // The shrine's rules text ("Hardcore: if you die, ..."), and its grouping sentence (empty for Progression). mod-forever-journal shows the same text.
