@@ -108,7 +108,6 @@ public:
 
     // Tofu Worldview rules shared by several scripts
     bool hasRestrictingChallenge(Player* player) const; // any active challenge other than Progression
-    bool hasPersonalXpLock(Player* player) const; // One Rate or Quest Only active
     std::string activeChallengeList(Player* player) const;
     bool isSelfCraftedExempt(ItemTemplate const* proto) const;
     // The shrine's rules text ("Hardcore: if you die, ..."), and its grouping sentence (empty for Progression). mod-forever-journal shows the same text.

@@ -291,11 +291,6 @@ bool ChallengeModes::hasRestrictingChallenge(Player* player) const
     return false;
 }
 
-bool ChallengeModes::hasPersonalXpLock(Player* player) const
-{
-    return challengeEnabledForPlayer(SETTING_ONE_RATE, player) || challengeEnabledForPlayer(SETTING_QUEST_XP_ONLY, player);
-}
-
 std::string ChallengeModes::activeChallengeList(Player* player) const
 {
     std::string list;
@@ -521,7 +516,7 @@ std::string ChallengeModes::describe(ChallengeModeSettings setting) const
         case SETTING_ONE_RATE:
             return "One Rate: your personal XP rate (.xp) is set to x1 and locked. Ends at level 80.";
         case SETTING_QUEST_XP_ONLY:
-            return "Quest Only: kills give you no XP (your pet still gets its kill XP). Your personal XP rate (.xp) is set to x2 and locked, or stays x1 if One Rate is also on, so quests, exploration, and other XP are doubled. Ends at level 80.";
+            return "Quest Only: only quests give you XP. Kills, exploration, battlegrounds, and Dungeon Finder rewards give none (your pet still gets its kill XP). Your personal XP rate (.xp) stays yours to pick. Ends at level 80.";
         case SETTING_PROGRESSION:
             return "Progression: the world opens up raid tier by raid tier, starting in Classic, and your level cap rises as you clear each tier. Rewards at level 80. Ends when you clear the final raid tier.";
         case SETTING_SEMI_HARDCORE:
@@ -1261,15 +1256,16 @@ public:
         {
             return;
         }
-        if (xpSource == XPSOURCE_KILL)
+        if (xpSource != XPSOURCE_QUEST)
         {
             // The pet keeps its kill XP. The core pays the pet from the same variable after this hook, so pay it here before zeroing (same 50% split in a group as the core).
-            if (Pet* pet = player->GetPet())
-                pet->GivePetXP(player->GetGroup() ? amount / 2 : amount);
+            if (xpSource == XPSOURCE_KILL)
+                if (Pet* pet = player->GetPet())
+                    pet->GivePetXP(player->GetGroup() ? amount / 2 : amount);
             amount = 0;
             return;
         }
-        // Quests, exploration, battlegrounds, and dungeon finder rewards: the x2 (or x1 with One Rate) is the personal rate that mod-individual-xp sets and locks. QuestXpOnly.XPMultiplier stays available as an extra factor (default 1).
+        // The player's own rate (mod-individual-xp) applies to quest XP as for anyone; QuestXpOnly.XPMultiplier is an extra factor (default 1).
         amount *= sChallengeModes->getXpBonusForChallenge(SETTING_QUEST_XP_ONLY);
     }
 };
@@ -1982,9 +1978,9 @@ public:
             sChallengeModes->moveToChallengeGuild(player);
         // mod-individual-xp sets the rate itself at the next XP gain or login; this tells the player now
         if (setting == SETTING_ONE_RATE)
-            SendSys(player, sChallengeModes->challengeEnabledForPlayer(SETTING_QUEST_XP_ONLY, player) ? "Your XP rate is now locked at x1 by your One Rate and Quest Only challenges until level 80." : "Your XP rate is now locked at x1 by your One Rate challenge until level 80.");
+            SendSys(player, "Your XP rate is now locked at x1 by your One Rate challenge until level 80.");
         else if (setting == SETTING_QUEST_XP_ONLY)
-            SendSys(player, sChallengeModes->challengeEnabledForPlayer(SETTING_ONE_RATE, player) ? "Your XP rate stays locked at x1 by your One Rate and Quest Only challenges until level 80. Kills give no XP." : "Your XP rate is now locked at x2 by your Quest Only challenge until level 80. Kills give no XP.");
+            SendSys(player, "From now on only quests give you XP, until level 80.");
         if ((setting == SETTING_SELF_CRAFTED || setting == SETTING_ITEM_QUALITY_LEVEL) && sChallengeModes->enforceEquipmentEnabled)
             sChallengeModes->scheduleEquipmentCheck(player);
         return true;

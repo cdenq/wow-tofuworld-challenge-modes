@@ -113,7 +113,7 @@ ChallengeModes.Master.RewardMail.Body = "Champion,\n\nHardcore, Self Crafted, Gr
 #        SelfCrafted - Players can only equip items they crafted. Exempt: items needed for a quest, starting weapons and gear (the current kits and the pre-3.3 kits), tools (fishing poles and profession tools), shirts, tabards, bags, and SelfCrafted.ExemptItems.
 #        ItemQualityLevel - "Green Quality" in game. Players can only equip items up to ItemQualityLevel.MaxQuality. Exempt: bags, quivers, and ItemQualityLevel.ExemptItems.
 #        OneRate - mod-individual-xp sets the personal .xp rate to x1 and locks it while this is active.
-#        QuestXpOnly - "Quest Only" in game. Kills give no XP (the pet keeps its kill XP). mod-individual-xp sets the personal rate to x2 (x1 when OneRate is also active) and locks it, which doubles all other XP. QuestXpOnly.XPMultiplier is an extra factor on non-kill XP (1 = none; 2 would make it x4).
+#        QuestXpOnly - "Quest Only" in game. Only quests give XP: kills (the pet keeps its kill XP), exploration, battlegrounds, and Dungeon Finder rewards give none. The personal .xp rate is not touched. QuestXpOnly.XPMultiplier is an extra factor on quest XP (1 = none).
 #        Progression - Turns on mod-individual-progression for the character. Never ends at a level (DisableLevel 0); it ends when the final raid tier is cleared.
 #        Retired on Tofu Worldview (Enable = 0, kept so existing settings still load):
 #        SemiHardcore - Players who die lose all worn equipment and carried gold.
