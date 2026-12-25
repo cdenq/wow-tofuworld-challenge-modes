@@ -20,7 +20,7 @@ ChallengeModes.Enable = 1
 #    ChallengeModes.GroupRestriction
 #        Description: Characters with at least one active challenge other than Progression can only group with other such characters.
 #            Applies to invites, invite accepts, and every other way a character joins a group (playerbots commands, random bot invites).
-#            A full run (ChallengeModes.FullRun.Enable) at level 80 can also group with characters that have finished at least one challenge.
+#            A character held by Progression (ChallengeModes.FullRun.Enable) at level 80 can also group with characters that have finished at least one challenge.
 #            Battleground and Wintergrasp groups are exempt. The Dungeon Finder is only open to them as a full party of five.
 #        Default:     1 - Enabled
 #                     0 - Disabled
@@ -29,10 +29,10 @@ ChallengeModes.Enable = 1
 ChallengeModes.GroupRestriction = 1
 
 #    ChallengeModes.FullRun.Enable
-#        Description: A character with Hardcore, Self Crafted, Green Quality, One Rate, Quest Only, and Progression all on is on a full run. Its five challenges do not end at their DisableLevel: every rule stays until it beats the final raid (mod-individual-progression stage 18, hidden quest 66018, Halion), then all five end and it earns achievement 60299, Making the Impossible Possible.
+#        Description: On a character with Progression, no challenge ends at its DisableLevel: every rule stays until it beats the final raid (mod-individual-progression stage 18, hidden quest 66018, Halion), then all of its challenges end. With Hardcore, Self Crafted, Green Quality, One Rate, and Quest Only all on it is a full run, and also earns achievement 60299, Making the Impossible Possible.
 #            The level rewards still come at their level, once. From level 80 on it can also group with characters that have finished at least one challenge.
-#            It is only a full run while Progression is really applied (mod-individual-progression has reset the character to its start). When Progression, or one of the six modes, is turned off for a character past level 80, its remaining challenges end at the next login without the achievement.
-#            Read again by .reload config. Turning it off ends the challenges of every full run past level 80 at its next login, which cannot be undone.
+#            Progression holds them only while it is really applied (mod-individual-progression has reset the character to its start). When Progression is turned off for a character past level 80, its challenges end at the next login without that achievement.
+#            Read again by .reload config. Turning it off ends the challenges of every held character past level 80 at its next login, which cannot be undone.
 #        Default:     1 - Enabled
 #                     0 - Disabled (every challenge ends at its DisableLevel)
 #
@@ -149,7 +149,7 @@ ChallengeModes.Master.RewardMail.Body = "Champion,\n\nHardcore, Self Crafted, Gr
 #        Multiplies XP the player gains if this challenge is enabled.
 #    <Challenge>.DisableLevel = 80
 #        When the player reaches this level, the challenge ends: its restrictions are removed and it is recorded as completed. Rewards for that level are given first.
-#        On a full run (ChallengeModes.FullRun.Enable) the rewards come at this level, but the challenge stays on until the final raid is beaten.
+#        With Progression (ChallengeModes.FullRun.Enable) the rewards come at this level, but the challenge stays on until the final raid is beaten.
 #        To never end a challenge at a level, set to 0.
 #    <Challenge>.TitleRewards = ""
 #        Titles granted on reaching a level. The IDs are from CharTitles.dbc. Format: "level titleId", entries separated by commas. Several titles per level are allowed.
