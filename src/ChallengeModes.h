@@ -37,16 +37,17 @@ enum ChallengeModeSettings
     SETTING_FULL_RUN_CREDIT    = 13  // state flag: 0 none, 1 the achievement for a finished full run is owed (GM mode blocked it, retried at login), 2 given
 };
 
-// The status buff: one permanent aura that says what a character is on, or what it finished. Rows in spell_dbc and the client's Spell.dbc; mod-forever-journal's addon writes the list into the tooltips of CHALLENGE_BUFF_ACTIVE and CHALLENGE_BUFF_SOME; the others say everything in their own text.
+// The status buffs: permanent auras that say what a character is on and what it finished. They are independent, so a character can have several. Rows in spell_dbc and the client's Spell.dbc; mod-forever-journal's addon writes the list into the tooltips of CHALLENGE_BUFF_ACTIVE and CHALLENGE_BUFF_SOME, the others say everything in their own text.
 enum ChallengeStatusBuff : uint32
 {
     CHALLENGE_BUFF_NONE        = 0,
     CHALLENGE_BUFF_ACTIVE      = 900080, // Oathbound: at least one challenge, or Progression, is running
-    CHALLENGE_BUFF_CHALLENGES  = 900081, // Exalted Oathkeeper: finished every challenge (has the master achievement)
+    CHALLENGE_BUFF_CHALLENGES  = 900081, // Exalted Oathkeeper: finished every challenge (has the master achievement, and none still runs)
     CHALLENGE_BUFF_PROGRESSION = 900082, // Witness of the Ages: finished Progression, taken at the start and played through the final raid
-    CHALLENGE_BUFF_BOTH        = 900083, // The Observer's Regard: finished every challenge and Progression
     CHALLENGE_BUFF_SOME        = 900084  // Oathkeeper: finished at least one challenge, not every one
 };
+
+constexpr std::array<ChallengeStatusBuff, 4> CHALLENGE_STATUS_BUFFS = { CHALLENGE_BUFF_ACTIVE, CHALLENGE_BUFF_CHALLENGES, CHALLENGE_BUFF_PROGRESSION, CHALLENGE_BUFF_SOME };
 
 constexpr uint8 CHALLENGE_MODE_COUNT = 11; // indexes 0 to 10; HARDCORE_DEAD (8) is skipped wherever modes are iterated
 
@@ -142,12 +143,12 @@ public:
     bool canTakeChallenges(Player const* player, std::string* reason = nullptr) const; // challenges are on, and the character is level 1, or a death knight up to level 55
     bool isOfferable(Player* player, ChallengeModeSettings setting) const; // the mode is on, not held, and does not exclude one that is held
     bool takeChallenge(Player* player, ChallengeModeSettings setting, std::string* reason = nullptr) const; // checks everything, then turns the challenge on for good
-    // The status buff. statusLines is what its tooltip lists under its own text. Running: each active challenge, then "Progression: <next goal> (stage N)". Some finished (CHALLENGE_BUFF_SOME): each finished challenge. Empty for every other buff.
+    // The status buffs. statusLines is what a buff's tooltip lists under its own text. CHALLENGE_BUFF_ACTIVE: each active challenge, then "Progression: <next goal> (stage N)". CHALLENGE_BUFF_SOME: each finished challenge. Empty for the others, and for a buff the character does not have.
     bool isProgressionRunning(Player* player) const; // taken, applied, and the final raid not beaten
     bool isProgressionFinished(Player* player) const; // taken, applied, and the final raid beaten; false for a character that never took it
-    ChallengeStatusBuff statusBuffFor(Player* player) const;
-    std::vector<std::string> statusLines(Player* player) const;
-    void updateStatusBuff(Player* player) const; // puts the right buff on and takes the others off
+    bool hasStatusBuff(Player* player, ChallengeStatusBuff buff) const; // whether the character should have it
+    std::vector<std::string> statusLines(Player* player, ChallengeStatusBuff buff) const;
+    void updateStatusBuff(Player* player) const; // puts on the buffs the character should have and takes the others off
     bool isSelfCraftedExempt(ItemTemplate const* proto) const;
     // The shrine's rules text ("Hardcore: if you die, ..."), and its grouping sentence (empty for Progression). mod-forever-journal shows the same text.
     std::string describe(ChallengeModeSettings setting) const;

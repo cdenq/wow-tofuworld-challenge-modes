@@ -585,32 +585,31 @@ bool ChallengeModes::isProgressionFinished(Player* player) const
     return player && ProgressionApplied(player) && player->IsQuestRewarded(FINAL_RAID_QUEST);
 }
 
-// What still runs comes first, so a character has exactly one buff. The master achievement, not the list of challenges, says that every challenge was finished: a challenge added later takes nothing from who finished before.
-ChallengeStatusBuff ChallengeModes::statusBuffFor(Player* player) const
+// The master achievement, not the list of challenges, says that every challenge was finished: a challenge added later takes nothing from who finished before. It comes at level 80, so while Progression still holds the challenges they do not count as finished.
+bool ChallengeModes::hasStatusBuff(Player* player, ChallengeStatusBuff buff) const
 {
     if (!player || !enabled() || !statusBuffEnabled)
-        return CHALLENGE_BUFF_NONE;
-    if (hasRestrictingChallenge(player) || isProgressionRunning(player))
-        return CHALLENGE_BUFF_ACTIVE;
-    bool const challenges = masterAchievementId && player->HasAchieved(masterAchievementId);
-    bool const progression = isProgressionFinished(player);
-    if (challenges && progression)
-        return CHALLENGE_BUFF_BOTH;
-    if (challenges)
-        return CHALLENGE_BUFF_CHALLENGES;
-    if (progression)
-        return CHALLENGE_BUFF_PROGRESSION;
-    for (ChallengeModeSettings setting : ALL_CHALLENGES)
-        if (setting != SETTING_PROGRESSION && isCompleted(player, setting))
-            return CHALLENGE_BUFF_SOME;
-    return CHALLENGE_BUFF_NONE;
+        return false;
+    bool const every = masterAchievementId && player->HasAchieved(masterAchievementId) && !hasRestrictingChallenge(player);
+    switch (buff)
+    {
+        case CHALLENGE_BUFF_ACTIVE:
+            return hasRestrictingChallenge(player) || isProgressionRunning(player);
+        case CHALLENGE_BUFF_CHALLENGES:
+            return every;
+        case CHALLENGE_BUFF_PROGRESSION:
+            return isProgressionFinished(player);
+        case CHALLENGE_BUFF_SOME:
+            return !every && std::any_of(ALL_CHALLENGES.begin(), ALL_CHALLENGES.end(), [&](ChallengeModeSettings setting) { return setting != SETTING_PROGRESSION && isCompleted(player, setting); });
+        default:
+            return false;
+    }
 }
 
-std::vector<std::string> ChallengeModes::statusLines(Player* player) const
+std::vector<std::string> ChallengeModes::statusLines(Player* player, ChallengeStatusBuff buff) const
 {
     std::vector<std::string> lines;
-    ChallengeStatusBuff const buff = statusBuffFor(player);
-    if (buff != CHALLENGE_BUFF_ACTIVE && buff != CHALLENGE_BUFF_SOME)
+    if ((buff != CHALLENGE_BUFF_ACTIVE && buff != CHALLENGE_BUFF_SOME) || !hasStatusBuff(player, buff))
         return lines;
     bool const running = buff == CHALLENGE_BUFF_ACTIVE;
 
@@ -639,12 +638,16 @@ void ChallengeModes::updateStatusBuff(Player* player) const
 {
     if (!player || !player->IsInWorld() || player->IsBeingTeleported())
         return;
-    ChallengeStatusBuff const wanted = statusBuffFor(player);
-    for (ChallengeStatusBuff buff : { CHALLENGE_BUFF_ACTIVE, CHALLENGE_BUFF_CHALLENGES, CHALLENGE_BUFF_PROGRESSION, CHALLENGE_BUFF_BOTH, CHALLENGE_BUFF_SOME })
-        if (buff != wanted && player->HasAura(buff))
+    for (ChallengeStatusBuff buff : CHALLENGE_STATUS_BUFFS)
+    {
+        bool const wanted = hasStatusBuff(player, buff);
+        if (wanted == player->HasAura(buff))
+            continue;
+        if (!wanted)
             player->RemoveAurasDueToSpell(buff);
-    if (wanted != CHALLENGE_BUFF_NONE && !player->HasAura(wanted) && sSpellMgr->GetSpellInfo(wanted))
-        player->AddAura(wanted, player);
+        else if (sSpellMgr->GetSpellInfo(buff))
+            player->AddAura(buff, player);
+    }
 }
 
 bool ChallengeModes::isSelfCraftedExempt(ItemTemplate const* proto) const
@@ -1221,7 +1224,7 @@ public:
     void OnStartup() override
     {
         sChallengeModes->buildStartupData();
-        for (ChallengeStatusBuff buff : { CHALLENGE_BUFF_ACTIVE, CHALLENGE_BUFF_CHALLENGES, CHALLENGE_BUFF_PROGRESSION, CHALLENGE_BUFF_BOTH, CHALLENGE_BUFF_SOME })
+        for (ChallengeStatusBuff buff : CHALLENGE_STATUS_BUFFS)
             if (sChallengeModes->statusBuffEnabled && !sSpellMgr->GetSpellInfo(buff))
                 LOG_ERROR("module", "mod-challenge-modes: status buff spell {} is not in Spell.dbc or spell_dbc, so no character gets it.", uint32(buff));
         sChallengeModes->checkTcgCodesTable();
@@ -2022,7 +2025,7 @@ public:
     }
 };
 
-// Keeps the status buff true to the character, whatever changed it (a challenge taken or ended, a raid stage, a GM command). World::Update calls this after the maps are done, so no map thread touches the players.
+// Keeps the status buffs true to the character, whatever changed it (a challenge taken or ended, a raid stage, a GM command). World::Update calls this after the maps are done, so no map thread touches the players.
 class ChallengeModes_StatusBuff : public WorldScript
 {
 public:
