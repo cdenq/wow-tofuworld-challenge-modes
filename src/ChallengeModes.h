@@ -23,18 +23,19 @@ enum ChallengeModeSettings
 {
     SETTING_HARDCORE           = 0,
     SETTING_SEMI_HARDCORE      = 1, // retired on Tofu Worldview (SemiHardcore.Enable = 0)
-    SETTING_SELF_CRAFTED       = 2,
-    SETTING_ITEM_QUALITY_LEVEL = 3, // shown in game as "Green Quality"
+    SETTING_SELF_CRAFTED       = 2, // shown in game as "Self-Made"
+    SETTING_ITEM_QUALITY_LEVEL = 3, // shown in game as "Threadbare"
     SETTING_SLOW_XP_GAIN       = 4, // retired on Tofu Worldview
     SETTING_VERY_SLOW_XP_GAIN  = 5, // retired on Tofu Worldview
-    SETTING_QUEST_XP_ONLY      = 6, // shown in game as "Quest Only"
+    SETTING_QUEST_XP_ONLY      = 6, // shown in game as "Wayfarer"
     SETTING_IRON_MAN           = 7, // retired on Tofu Worldview
     HARDCORE_DEAD              = 8, // state flag, not a challenge
-    SETTING_ONE_RATE           = 9, // Tofu Worldview
+    SETTING_ONE_RATE           = 9, // Tofu Worldview: shown in game as "The Long Road"
     SETTING_PROGRESSION        = 10, // Tofu Worldview: read by mod-individual-progression (IndividualProgression.Tofu.ModeSettingIndex)
     SETTING_COMPLETED          = 11, // state flag: bitmask (1 << challenge index) of challenges finished at their DisableLevel, or, with Progression, when the final raid was beaten
     SETTING_REWARDS_PAID       = 12, // state flag: bitmask (1 << challenge index) of challenges that are still on after paying their last level's rewards (one held past level 80 by Progression, Progression itself)
-    SETTING_FULL_RUN_CREDIT    = 13  // state flag: 0 none, 1 the achievement for a finished full run is owed (GM mode blocked it, retried at login), 2 given
+    SETTING_FULL_RUN_CREDIT    = 13, // state flag: 0 none, 1 the achievement for a finished full run is owed (GM mode blocked it, retried at login), 2 given
+    SETTING_EXILED             = 14  // Tofu Worldview: no way onto GM Island
 };
 
 // The status buffs: permanent auras that say what a character is on and what it finished. They are independent, so a character can have several. Rows in spell_dbc and the client's Spell.dbc; mod-forever-journal's addon writes the list into the tooltips of CHALLENGE_BUFF_ACTIVE and CHALLENGE_BUFF_SOME, the others say everything in their own text.
@@ -49,7 +50,7 @@ enum ChallengeStatusBuff : uint32
 
 constexpr std::array<ChallengeStatusBuff, 4> CHALLENGE_STATUS_BUFFS = { CHALLENGE_BUFF_ACTIVE, CHALLENGE_BUFF_CHALLENGES, CHALLENGE_BUFF_PROGRESSION, CHALLENGE_BUFF_SOME };
 
-constexpr uint8 CHALLENGE_MODE_COUNT = 11; // indexes 0 to 10; HARDCORE_DEAD (8) is skipped wherever modes are iterated
+constexpr uint8 CHALLENGE_MODE_COUNT = 15; // indexes 0 to 14; the state flags (8 and 11 to 13) are skipped wherever modes are iterated (IsChallengeIndex); their definitions stay empty and disabled
 
 enum AllowedProfessions
 {
@@ -97,12 +98,16 @@ public:
     uint32 challengeGuildId = 0; // ChallengeModes.Guild.Id: guild that challenge characters are moved into (0 = off)
     bool blockGuildLeave = false; // ChallengeModes.Guild.BlockLeave: non-GM challenge characters cannot /gquit that guild
     uint32 itemQualityMax = ITEM_QUALITY_UNCOMMON;
+    uint32 outlandItemLevel = 85; // ItemQualityLevel.Rare.OutlandItemLevel: blue gear from this item level on is Outland's
+    uint32 northrendItemLevel = 135; // ItemQualityLevel.Rare.NorthrendItemLevel: blue gear from this item level on is Northrend's
+    float exploreXpMultiplier = 3.0f; // QuestXpOnly.ExploreXPMultiplier: Wayfarer's experience from exploration
     bool tcgCodesConfigured = false; // ChallengeModes.TcgCodes.Enable
     bool tcgCodesAvailable = false; // the codes table was found at startup
     std::string tcgCodesTable = "account_tcg_codes";
     uint32 rewardMailSender = 16128; // ChallengeModes.RewardMail.Sender: creature entry the reward mails come from (16128 Rhonin); 0 = the player, on GM stationery
     uint32 masterAchievementId = 0; // ChallengeModes.Master.AchievementId: completing it sends the master reward mail (0 = off)
     std::vector<std::string> masterTcgCodeRewards; // ChallengeModes.Master.TcgCodeRewards: reward_group keys, one code each
+    std::vector<ChallengeItemReward> masterItemRewards; // ChallengeModes.Master.ItemRewards
     uint32 masterGoldReward = 0; // ChallengeModes.Master.GoldReward: copper in the master reward mail
     std::string masterMailSubject;
     std::string masterMailBody; // placeholder {CODES}
@@ -126,7 +131,7 @@ public:
     bool hasRestrictingChallenge(Player* player) const; // any active challenge other than Progression
     // Any challenge together with Progression (really applied): it does not end at its DisableLevel but when Progression is finished, with the final raid.
     bool isHeldByProgression(Player* player) const;
-    // A full run: Hardcore, Self Crafted, Green Quality, One Rate, Quest Only, and Progression (really applied) all on, at any level, and none of the five finished before. Only this earns Making the Impossible Possible.
+    // A full run: all six challenges and Progression (really applied) on, at any level, and none of the six finished before. Only this earns Making the Impossible Possible.
     bool isFullRun(Player* player) const;
     // Two characters may share a group when both or neither are restricted, or when Progression holds one at level 80 and the other has finished a challenge.
     bool canGroupTogether(Player* first, Player* second) const;
@@ -153,8 +158,16 @@ public:
     // The shrine's rules text ("Hardcore: if you die, ..."), and its grouping sentence (empty for Progression). mod-forever-journal shows the same text.
     std::string describe(ChallengeModeSettings setting) const;
     std::string describeGroupRule(ChallengeModeSettings setting) const;
-    std::string exemptItemNames(ChallengeModeSettings setting) const; // names of the items in <Mode>.ExemptItems (Self Crafted, Green Quality) as an Oxford-comma list; empty when none
+    std::string exemptItemNames(ChallengeModeSettings setting) const; // names of the items in <Mode>.ExemptItems (Self-Made, Threadbare) as an Oxford-comma list; empty when none
     bool isEquipAllowed(Player* player, Item* item, std::string* reason = nullptr) const;
+    // Threadbare: whether a blue (Rare) item may be worn, because the character is on Progression and has reached the level cap of the item's expansion.
+    bool isRareGearAllowed(Player* player, ItemTemplate const* proto) const;
+    // Wayfarer flies the ordinary way: turns the core's instant flight off for the character. True when it was on.
+    bool turnOffInstantFlight(Player* player) const;
+    // Exiled: whether the character is kept off GM Island, and whether a place is on it.
+    bool isExiled(Player* player) const;
+    static bool isOnGMIsland(uint32 mapId, float x, float y, float z);
+    void enforceExile(Player* player) const; // every 5 seconds: moves a hearthstone bound on the island, and sends home whoever is there without leave
     void enforceEquipment(Player* player) const;
     // Challenge guild (ChallengeModes.Guild.Id). canJoinChallengeGuild is false, with the reason, when the guild is missing or the character leads a guild that has other members.
     bool canJoinChallengeGuild(Player* player, std::string* reason = nullptr) const;

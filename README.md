@@ -5,14 +5,16 @@ This module adds the following challenge modes:
 
 - **Hardcore** - Players who die are permanently ghosts and can never be revived.
 - **Semi-Hardcore** - Players who die lose all worn equipment and carried gold.
-- **Self Crafted** - Players can only wear equipment that they have crafted.
-- **Item Quality Level** - Players can only wear equipment that is of Normal or Poor quality
+- **Self-Made** (`SelfCrafted`) - Players can only wear equipment that they have crafted.
+- **Threadbare** (`ItemQualityLevel`) - Players can only wear equipment up to a set quality (green), and with Progression also blue gear of an expansion from its level cap on.
+- **The Long Road** (`OneRate`) - The personal XP rate stays at x1 (needs the Tofu fork of mod-individual-xp).
 - **Slow XP Gain** - Players receive 0.5x the normal amount of XP.
 - **Very Slow XP Gain** - Players receive 0.25x the normal amount of XP.
-- **Quest XP Only** - Players can receive XP only from quests
+- **Wayfarer** (`QuestXpOnly`) - Players receive XP only from quests and exploration, and take no instant flights.
+- **Exiled** (`Exiled`) - Players cannot enter GM Island.
 - **Iron Man Mode** - Enforces the [Iron Man Ruleset](https://wowchallenges.com/challangeinfo/iron-man/)
 
-Challenges can be activated per-character by interacting with the Shrine of Challenge added near the graveyard of each starting area.
+Challenges are taken in the Journal (mod-forever-journal, Tofu fork), which calls `ChallengeModes::takeChallenge`; the Shrine of Challenge near the graveyard of each starting area says so.
 Challenges can only be enabled on characters at level 1 (or level 55 for Death Knights).
 
 Multiple challenges can be activated on a single character as long as they do not conflict, such as Hardcore and Semi-Hardcore.

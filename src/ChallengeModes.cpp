@@ -6,11 +6,13 @@
 #include "AchievementMgr.h"
 #include "Corpse.h"
 #include "DBCStores.h"
+#include "GameTime.h"
 #include "Group.h"
 #include "Guild.h"
 #include "GuildMgr.h"
 #include "Mail.h"
 #include "ObjectAccessor.h"
+#include "MapMgr.h"
 #include "ObjectMgr.h"
 #include "Spell.h"
 #include "SpellInfo.h"
@@ -44,14 +46,17 @@ namespace
     std::string const SETTING_SOURCE = "mod-challenge-modes";
 
     // The challenges a player can pick or hold, in the order the shrine and the login line list them. HARDCORE_DEAD and SETTING_COMPLETED are state flags, not challenges.
-    std::array<ChallengeModeSettings, 10> const ALL_CHALLENGES =
+    std::array<ChallengeModeSettings, 11> const ALL_CHALLENGES =
     {
-        SETTING_HARDCORE, SETTING_SELF_CRAFTED, SETTING_ITEM_QUALITY_LEVEL, SETTING_ONE_RATE, SETTING_QUEST_XP_ONLY, SETTING_PROGRESSION,
+        SETTING_HARDCORE, SETTING_SELF_CRAFTED, SETTING_ITEM_QUALITY_LEVEL, SETTING_ONE_RATE, SETTING_QUEST_XP_ONLY, SETTING_EXILED, SETTING_PROGRESSION,
         SETTING_SEMI_HARDCORE, SETTING_SLOW_XP_GAIN, SETTING_VERY_SLOW_XP_GAIN, SETTING_IRON_MAN
     };
 
-    // The five challenges that end at level 80, or, on a character with Progression, when the final raid is beaten.
-    std::array<ChallengeModeSettings, 5> const FULL_RUN_CHALLENGES = { SETTING_HARDCORE, SETTING_SELF_CRAFTED, SETTING_ITEM_QUALITY_LEVEL, SETTING_ONE_RATE, SETTING_QUEST_XP_ONLY };
+    // The six challenges that end at level 80, or, on a character with Progression, when the final raid is beaten.
+    std::array<ChallengeModeSettings, 6> const FULL_RUN_CHALLENGES = { SETTING_HARDCORE, SETTING_SELF_CRAFTED, SETTING_ITEM_QUALITY_LEVEL, SETTING_ONE_RATE, SETTING_QUEST_XP_ONLY, SETTING_EXILED };
+
+    constexpr uint32 GM_ISLAND = 876; // AreaTable.dbc: a zone of its own on map 1
+    std::string const EXILE_SOURCE = "mod-tofu-challenge-exile"; // player setting 0: 1 while an Exiled character is on GM Island by a teleport that was let through
 
     constexpr uint32 SHRINE_TEXT = 900245; // npc_text: where to take challenges
 
@@ -83,8 +88,17 @@ namespace
 
     bool IsChallengeIndex(uint8 index)
     {
-        return index < CHALLENGE_MODE_COUNT && index != HARDCORE_DEAD;
+        return index < CHALLENGE_MODE_COUNT && index != HARDCORE_DEAD && (index < SETTING_COMPLETED || index > SETTING_FULL_RUN_CREDIT);
     }
+
+    // Player::m_isInstantFlightOn is private and has no getter. An explicit template instantiation may name a private member, which gives read access without a core patch (as mod-tofubots-adjustments does).
+    template <bool Player::* Member>
+    struct InstantFlightReader
+    {
+        friend bool ReadInstantFlight(Player const& player) { return player.*Member; }
+    };
+    template struct InstantFlightReader<&Player::m_isInstantFlightOn>;
+    bool ReadInstantFlight(Player const& player);
 
     // reward_group keys of mod-tcg-vendors (REWARD_GROUPS and the vendor catalogs in src/mod_tcg_vendors.cpp at lightninjay/mod-tcg-vendors b24b511): the item name and the NPCs whose menu lists it, for the reward mail. An unlisted key is still issued (a newer mod-tcg-vendors may add keys) and its mail names any TCG vendor. In TCGVendors.Mode 2 every TCG vendor accepts every code; the named NPC is the one that sells the item in the browse menus.
     struct TcgRewardInfo
@@ -332,7 +346,7 @@ bool ChallengeModes::isHeldByProgression(Player* player) const
     return player && enabled() && fullRunEnabled && hasRestrictingChallenge(player) && ProgressionApplied(player);
 }
 
-// Reads player settings only, so it needs no header of mod-individual-progression. Nothing in a level-up turns one of the six settings on, and the first challenge to end turns one off, so every challenge gets the same answer in one level-up, whatever the hook order.
+// Reads player settings only, so it needs no header of mod-individual-progression. Nothing in a level-up turns one of these settings on, and the first challenge to end turns one off, so every challenge gets the same answer in one level-up, whatever the hook order.
 bool ChallengeModes::isFullRun(Player* player) const
 {
     if (!player || !enabled() || !fullRunEnabled || !challengeEnabledForPlayer(SETTING_PROGRESSION, player))
@@ -432,7 +446,7 @@ void ChallengeModes::settleFullRun(Player* player) const
         {
             player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_FULL_RUN_CREDIT, FULL_RUN_CREDIT_OWED);
             LOG_INFO("module", "mod-challenge-modes: {} (guid {}) finished a full run.", player->GetName(), player->GetGUID().GetCounter());
-            SendSys(player, "You have beaten the final raid with all five challenges and Progression on. Your full run is complete, and every challenge restriction is lifted.");
+            SendSys(player, "You have beaten the final raid with all six challenges and Progression on. Your full run is complete, and every challenge restriction is lifted.");
         }
         else if (!ended.empty())
             SendSys(player, (beaten ? "You have beaten the final raid. " : wasHeld ? "Progression no longer holds your challenges. " : "") + std::string("Challenges complete: ") + ended + ". Their restrictions are lifted.");
@@ -564,11 +578,14 @@ bool ChallengeModes::takeChallenge(Player* player, ChallengeModeSettings setting
     if (setting == SETTING_ONE_RATE)
         SendSys(player, "Your XP rate is now locked at x1 by your " + getDisplayName(setting) + " challenge " + until);
     else if (setting == SETTING_QUEST_XP_ONLY)
-        SendSys(player, "From now on only quests give you XP, " + until);
+    {
+        SendSys(player, "From now on only quests and exploration give you XP, and flight masters fly you the ordinary way, " + until);
+        turnOffInstantFlight(player);
+    }
     if (!isFullRun(player) && isHeldByProgression(player))
         SendSys(player, "You are on Progression, so your challenges stay on past level 80, until you beat the final raid. Level 80 still pays their rewards.");
     if (isFullRun(player))
-        SendSys(player, "All five challenges and Progression are on: this is a full run. Level 80 pays its rewards, but every rule stays until you beat the final raid.");
+        SendSys(player, "All six challenges and Progression are on: this is a full run. Level 80 pays its rewards, but every rule stays until you beat the final raid.");
     if ((setting == SETTING_SELF_CRAFTED || setting == SETTING_ITEM_QUALITY_LEVEL) && enforceEquipmentEnabled)
         scheduleEquipmentCheck(player);
     updateStatusBuff(player);
@@ -716,7 +733,7 @@ bool ChallengeModes::isEquipAllowed(Player* player, Item* item, std::string* rea
         return false;
     }
 
-    if (challengeEnabledForPlayer(SETTING_ITEM_QUALITY_LEVEL, player) && proto->Class != ITEM_CLASS_CONTAINER && proto->Class != ITEM_CLASS_QUIVER && proto->Quality > itemQualityMax && !itemQualityExtraExemptItems.count(proto->ItemId))
+    if (challengeEnabledForPlayer(SETTING_ITEM_QUALITY_LEVEL, player) && !isRareGearAllowed(player, proto) && proto->Class != ITEM_CLASS_CONTAINER && proto->Class != ITEM_CLASS_QUIVER && proto->Quality > itemQualityMax && !itemQualityExtraExemptItems.count(proto->ItemId))
     {
         if (reason)
             *reason = getDisplayName(SETTING_ITEM_QUALITY_LEVEL);
@@ -731,6 +748,66 @@ bool ChallengeModes::isEquipAllowed(Player* player, Item* item, std::string* rea
     }
 
     return true;
+}
+
+// Every blue item belongs to an expansion by its item level; a required level past the old cap settles the few that the item level puts too early.
+bool ChallengeModes::isRareGearAllowed(Player* player, ItemTemplate const* proto) const
+{
+    if (!player || !proto || proto->Quality != ITEM_QUALITY_RARE || !isHeldByProgression(player))
+        return false;
+    uint8 cap = 60;
+    if (proto->ItemLevel >= northrendItemLevel || proto->RequiredLevel > 70)
+        cap = 80;
+    else if (proto->ItemLevel >= outlandItemLevel || proto->RequiredLevel > 60)
+        cap = 70;
+    return player->GetLevel() >= cap;
+}
+
+bool ChallengeModes::turnOffInstantFlight(Player* player) const
+{
+    if (!player || !challengeEnabledForPlayer(SETTING_QUEST_XP_ONLY, player) || !ReadInstantFlight(*player))
+        return false;
+    player->ToggleInstantFlight();
+    return true;
+}
+
+bool ChallengeModes::isExiled(Player* player) const
+{
+    return player && challengeEnabledForPlayer(SETTING_EXILED, player);
+}
+
+bool ChallengeModes::isOnGMIsland(uint32 mapId, float x, float y, float z)
+{
+    return mapId == 1 && sMapMgr->GetZoneId(PHASEMASK_NORMAL, mapId, x, y, z) == GM_ISLAND;
+}
+
+void ChallengeModes::enforceExile(Player* player) const
+{
+    if (!isExiled(player))
+        return;
+    // A hearthstone bound on the island goes back to where the race starts, because every way home (unstuck, a closed instance, a lost place at login) would lead there.
+    if (isOnGMIsland(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ))
+        if (PlayerInfo const* start = sObjectMgr->GetPlayerInfo(player->getRace(true), player->getClass()))
+        {
+            player->SetHomebind(WorldLocation(start->mapId, start->positionX, start->positionY, start->positionZ, start->orientation), start->areaId);
+            WorldPacket data(SMSG_BINDPOINTUPDATE, 5 * 4);
+            data << float(start->positionX) << float(start->positionY) << float(start->positionZ) << uint32(start->mapId) << uint32(start->areaId);
+            player->SendDirectMessage(&data);
+            SendSys(player, "You are Exiled: your hearthstone was moved from GM Island to where your people start.");
+        }
+    if (!player->IsInWorld() || player->IsBeingTeleported())
+        return;
+    bool const letThrough = player->GetPlayerSetting(EXILE_SOURCE, 0).value != 0;
+    if (!isOnGMIsland(player->GetMapId(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ()))
+    {
+        if (letThrough)
+            player->UpdatePlayerSetting(EXILE_SOURCE, 0, 0);
+        return;
+    }
+    if (letThrough)
+        return;
+    SendSys(player, "You are Exiled: GM Island is closed to you until your challenge is finished.");
+    player->TeleportTo(player->m_homebindMapId, player->m_homebindX, player->m_homebindY, player->m_homebindZ, player->GetOrientation());
 }
 
 // Moves every equipped item the player's challenges forbid into the bags, or into the mailbox when the bags are full. Mirrors Player::AutoUnequipOffhandIfNeed.
@@ -861,13 +938,15 @@ std::string ChallengeModes::describe(ChallengeModeSettings setting) const
         case SETTING_HARDCORE:
             return "Hardcore: if you die, this character is dead for good." + EndsText();
         case SETTING_SELF_CRAFTED:
-            return "Self Crafted: you can only equip items you crafted yourself. Exempt: items needed for a quest, starting weapons and gear, tools such as fishing poles, shirts, tabards, and bags." + AlsoAllowed(setting) + EndsText();
+            return "Self-Made: you can only equip items you crafted yourself. Exempt: items needed for a quest, starting weapons and gear, tools such as fishing poles, shirts, tabards, and bags." + AlsoAllowed(setting) + EndsText();
         case SETTING_ITEM_QUALITY_LEVEL:
-            return "Green Quality: you can only equip items of green (Uncommon) quality or lower. Exempt: bags and quivers." + AlsoAllowed(setting) + EndsText();
+            return "Threadbare: you can only wear gear of green (Uncommon) quality or lower. With Progression, once you reach an expansion's level cap you can also wear blue (Rare) gear from that expansion. Bags and quivers are exempt." + AlsoAllowed(setting) + EndsText();
         case SETTING_ONE_RATE:
-            return "One Rate: your personal XP rate (.xp) is set to x1 and locked." + EndsText();
+            return "The Long Road: your personal XP rate (.xp) is set to x1 and locked." + EndsText();
         case SETTING_QUEST_XP_ONLY:
-            return "Quest Only: only quests give you XP. Kills, exploration, battlegrounds, and Dungeon Finder rewards give none (your pet still gets its kill XP). Your personal XP rate (.xp) stays yours to pick." + EndsText();
+            return "Wayfarer: only quests and exploration give you XP, and exploration gives three times the usual amount. Your pet still gets its kill XP. Flight masters fly you the ordinary way, never instantly. The Pocket Portal can take you only to the Guild Hub, and your bots can be summoned only from 10 yards away or less. Your personal XP rate (.xp) stays yours to pick." + EndsText();
+        case SETTING_EXILED:
+            return "Exiled: you are banished from GM Island. No portal, hearthstone, or summons will take you there." + EndsText();
         case SETTING_PROGRESSION:
             return std::string("Progression: the world opens up raid tier by raid tier, starting in Classic, and your level cap rises as you clear each tier. Rewards at level 80. Ends when you clear the final raid tier.") + (fullRunEnabled ? " Any challenge you take with it stays on past level 80 too, until you beat the final raid." : "");
         case SETTING_SEMI_HARDCORE:
@@ -1080,7 +1159,7 @@ bool ChallengeModes::sendRewardMail(Player* player, std::string const& subject, 
 
 void ChallengeModes::grantMasterReward(Player* player) const
 {
-    if (!player || !masterAchievementId || (masterTcgCodeRewards.empty() && !masterGoldReward))
+    if (!player || !masterAchievementId || (masterTcgCodeRewards.empty() && masterItemRewards.empty() && !masterGoldReward))
         return;
 
     if (!IsPlayerMadeCharacter(player))
@@ -1092,7 +1171,7 @@ void ChallengeModes::grantMasterReward(Player* player) const
         return;
     }
 
-    if (sendRewardMail(player, masterMailSubject, masterMailBody, masterGoldReward, {}, masterTcgCodeRewards, "Master achievement " + std::to_string(masterAchievementId)))
+    if (sendRewardMail(player, masterMailSubject, masterMailBody, masterGoldReward, masterItemRewards, masterTcgCodeRewards, "Master achievement " + std::to_string(masterAchievementId)))
         player->UpdatePlayerSetting(MASTER_SETTING_SOURCE, MASTER_SETTING_SENT, 1);
 }
 
@@ -1107,7 +1186,7 @@ void ChallengeModes::validateRewardMail()
     if (masterAchievementId && !sAchievementStore.LookupEntry(masterAchievementId))
         LOG_ERROR("module", "mod-challenge-modes: ChallengeModes.Master.AchievementId {} is not in Achievement.dbc or achievement_dbc. The master reward mail is never sent.", masterAchievementId);
 
-    LOG_INFO("module", "mod-challenge-modes: reward mails from creature {}; master reward on achievement {} with {} copper and {} code(s).", rewardMailSender, masterAchievementId, masterGoldReward, masterTcgCodeRewards.size());
+    LOG_INFO("module", "mod-challenge-modes: reward mails from creature {}; master reward on achievement {} with {} copper, {} item(s), and {} code(s).", rewardMailSender, masterAchievementId, masterGoldReward, masterItemRewards.size(), masterTcgCodeRewards.size());
 }
 
 void ChallengeModes::checkTcgCodesTable()
@@ -1200,7 +1279,7 @@ void ChallengeModes::buildStartupData()
                 professionToolItems.insert(toolId);
     }
 
-    LOG_INFO("module", "mod-challenge-modes: Self Crafted exemptions loaded: {} quest items, {} starting gear items, {} profession tools.", questNeededItems.size(), startingGearItems.size(), professionToolItems.size());
+    LOG_INFO("module", "mod-challenge-modes: Self-Made exemptions loaded: {} quest items, {} starting gear items, {} profession tools.", questNeededItems.size(), startingGearItems.size(), professionToolItems.size());
 }
 
 class ChallengeModes_WorldScript : public WorldScript
@@ -1369,24 +1448,32 @@ private:
         sChallengeModes->challengeGuildId = sConfigMgr->GetOption<uint32>("ChallengeModes.Guild.Id", 0);
         sChallengeModes->blockGuildLeave = sConfigMgr->GetOption<bool>("ChallengeModes.Guild.BlockLeave", false);
         sChallengeModes->itemQualityMax = sConfigMgr->GetOption<uint32>("ItemQualityLevel.MaxQuality", ITEM_QUALITY_UNCOMMON);
+        sChallengeModes->outlandItemLevel = sConfigMgr->GetOption<uint32>("ItemQualityLevel.Rare.OutlandItemLevel", 85);
+        sChallengeModes->northrendItemLevel = sConfigMgr->GetOption<uint32>("ItemQualityLevel.Rare.NorthrendItemLevel", 135);
+        sChallengeModes->exploreXpMultiplier = std::max(0.0f, sConfigMgr->GetOption<float>("QuestXpOnly.ExploreXPMultiplier", 3.0f));
         sChallengeModes->tcgCodesConfigured = sConfigMgr->GetOption<bool>("ChallengeModes.TcgCodes.Enable", false);
         sChallengeModes->tcgCodesTable = sConfigMgr->GetOption<std::string>("ChallengeModes.TcgCodes.Table", "account_tcg_codes");
         sChallengeModes->rewardMailSender = sConfigMgr->GetOption<uint32>("ChallengeModes.RewardMail.Sender", 16128);
         sChallengeModes->masterAchievementId = sConfigMgr->GetOption<uint32>("ChallengeModes.Master.AchievementId", 0);
         LoadKeyList(sChallengeModes->masterTcgCodeRewards, sConfigMgr->GetOption<std::string>("ChallengeModes.Master.TcgCodeRewards", ""));
+        std::string const masterItemText = sConfigMgr->GetOption<std::string>("ChallengeModes.Master.ItemRewards", ""); // "itemId [count]" entries, without a level
+        sChallengeModes->masterItemRewards.clear();
+        for (auto const& tokens : SplitEntries(masterItemText))
+            sChallengeModes->masterItemRewards.push_back({ ToUInt(tokens[0]), tokens.size() >= 2 ? std::max<uint32>(1, ToUInt(tokens[1])) : 1 });
         sChallengeModes->masterGoldReward = sConfigMgr->GetOption<uint32>("ChallengeModes.Master.GoldReward", 0);
         sChallengeModes->masterMailSubject = ExpandLineBreaks(sConfigMgr->GetOption<std::string>("ChallengeModes.Master.RewardMail.Subject", "Master of Challenges"));
         sChallengeModes->masterMailBody = ExpandLineBreaks(sConfigMgr->GetOption<std::string>("ChallengeModes.Master.RewardMail.Body", "Congratulations on mastering every challenge.\n\n{CODES}"));
 
         LoadDefinition(SETTING_HARDCORE, "Hardcore", "Hardcore", true, 80, 1.0f);
         LoadDefinition(SETTING_SEMI_HARDCORE, "SemiHardcore", "Semi-Hardcore", false, 0, 1.0f);
-        LoadDefinition(SETTING_SELF_CRAFTED, "SelfCrafted", "Self Crafted", true, 80, 1.0f);
-        LoadDefinition(SETTING_ITEM_QUALITY_LEVEL, "ItemQualityLevel", "Green Quality", true, 80, 1.0f);
+        LoadDefinition(SETTING_SELF_CRAFTED, "SelfCrafted", "Self-Made", true, 80, 1.0f);
+        LoadDefinition(SETTING_ITEM_QUALITY_LEVEL, "ItemQualityLevel", "Threadbare", true, 80, 1.0f);
         LoadDefinition(SETTING_SLOW_XP_GAIN, "SlowXpGain", "Slow XP", false, 0, 0.50f);
         LoadDefinition(SETTING_VERY_SLOW_XP_GAIN, "VerySlowXpGain", "Very Slow XP", false, 0, 0.25f);
-        LoadDefinition(SETTING_QUEST_XP_ONLY, "QuestXpOnly", "Quest Only", true, 80, 1.0f);
+        LoadDefinition(SETTING_QUEST_XP_ONLY, "QuestXpOnly", "Wayfarer", true, 80, 1.0f);
         LoadDefinition(SETTING_IRON_MAN, "IronMan", "Iron Man", false, 0, 1.0f);
-        LoadDefinition(SETTING_ONE_RATE, "OneRate", "One Rate", true, 80, 1.0f);
+        LoadDefinition(SETTING_ONE_RATE, "OneRate", "The Long Road", true, 80, 1.0f);
+        LoadDefinition(SETTING_EXILED, "Exiled", "Exiled", true, 80, 1.0f);
         LoadDefinition(SETTING_PROGRESSION, "Progression", "Progression", true, 0, 1.0f);
 
         LoadIdSet(sChallengeModes->hardcoreBlockedSpells, sConfigMgr->GetOption<std::string>("Hardcore.BlockedSpells", "19752"));
@@ -1596,6 +1683,12 @@ public:
 };
 
 // One Rate: x1 XP. The rate itself needs no code here (the server rates are 1); mod-individual-xp reads this setting and locks .xp while it is active.
+class ChallengeMode_Exiled : public ChallengeMode
+{
+public:
+    ChallengeMode_Exiled() : ChallengeMode("ChallengeMode_Exiled", SETTING_EXILED) {} // the ban itself: ChallengeModes_ExiledGuard
+};
+
 class ChallengeMode_OneRate : public ChallengeMode
 {
 public:
@@ -1620,7 +1713,12 @@ public:
         {
             return;
         }
-        if (xpSource != XPSOURCE_QUEST)
+        if (xpSource == XPSOURCE_EXPLORE)
+        {
+            amount = uint32(amount * sChallengeModes->exploreXpMultiplier);
+            return;
+        }
+        if (xpSource != XPSOURCE_QUEST && xpSource != XPSOURCE_QUEST_DF)
         {
             // The pet keeps its kill XP. The core pays the pet from the same variable after this hook, so pay it here before zeroing (same 50% split in a group as the core).
             if (xpSource == XPSOURCE_KILL)
@@ -2025,7 +2123,7 @@ public:
     }
 };
 
-// Keeps the status buffs true to the character, whatever changed it (a challenge taken or ended, a raid stage, a GM command). World::Update calls this after the maps are done, so no map thread touches the players.
+// Keeps the status buffs, and Wayfarer's flights, true to the character, whatever changed it (a challenge taken or ended, a raid stage, a GM command). World::Update calls this after the maps are done, so no map thread touches the players.
 class ChallengeModes_StatusBuff : public WorldScript
 {
 public:
@@ -2037,11 +2135,8 @@ public:
         if (_elapsed < STATUS_BUFF_INTERVAL)
             return;
         _elapsed = 0;
-        // Off: one last round takes the buffs off after a .reload config.
-        bool const on = sChallengeModes->enabled() && sChallengeModes->statusBuffEnabled;
-        if (!on && !_wasOn)
+        if (!sChallengeModes->enabled())
             return;
-        _wasOn = on;
         // Collected first: putting an aura on can look players up, which takes the same lock.
         std::vector<Player*> characters;
         {
@@ -2051,13 +2146,16 @@ public:
                     characters.push_back(player);
         }
         for (Player* player : characters)
+        {
             sChallengeModes->updateStatusBuff(player);
+            sChallengeModes->turnOffInstantFlight(player); // a flight master's menu can turn it on again
+            sChallengeModes->enforceExile(player);
+        }
     }
 
 private:
     static constexpr uint32 STATUS_BUFF_INTERVAL = 5000;
     uint32 _elapsed = 0;
-    bool _wasOn = true; // a buff saved while the switch was on is taken off after a restart with it off
 };
 
 // Add all scripts in one
@@ -2083,6 +2181,72 @@ public:
     }
 };
 
+// Wayfarer takes flight paths the ordinary way. This runs in WorldSession::Update just before the core's own handler, and before mod-tofubots-adjustments looks at the switch for its group flights (scripts run in the order of the module folders).
+class ChallengeModes_NormalFlights : public ServerScript
+{
+public:
+    ChallengeModes_NormalFlights() : ServerScript("ChallengeModes_NormalFlights", { SERVERHOOK_CAN_PACKET_RECEIVE }) {}
+
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
+    {
+        if (packet.GetOpcode() != CMSG_ACTIVATETAXI && packet.GetOpcode() != CMSG_ACTIVATETAXIEXPRESS)
+            return true;
+        if (session && sChallengeModes->enabled() && sChallengeModes->turnOffInstantFlight(session->GetPlayer()))
+            SendSys(session->GetPlayer(), "Instant flight is off: a Wayfarer flies the ordinary way.");
+        return true;
+    }
+};
+
+// Accepting a summons: the core teleports right after this, and passes the summoner only when it is still online, so the time is kept to know that teleport by.
+class ChallengeModes_SummonMark : public ServerScript
+{
+public:
+    ChallengeModes_SummonMark() : ServerScript("ChallengeModes_SummonMark", { SERVERHOOK_CAN_PACKET_RECEIVE }) {}
+
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
+    {
+        if (packet.GetOpcode() == CMSG_SUMMON_RESPONSE && session && sChallengeModes->isExiled(session->GetPlayer()))
+            session->GetPlayer()->CustomData.GetDefault<SummonAnswer>(KEY)->at = GameTime::GetGameTimeMS();
+        return true;
+    }
+
+    // Whether the character answered a summons in this very update.
+    static bool Answering(Player* player)
+    {
+        SummonAnswer const* answer = player->CustomData.Get<SummonAnswer>(KEY);
+        return answer && answer->at == GameTime::GetGameTimeMS();
+    }
+
+private:
+    struct SummonAnswer : public DataMap::Base { Milliseconds at = 0ms; };
+    static inline std::string const KEY = "TofuExiledSummon";
+};
+
+// Exiled: the ways a player has onto GM Island. Hearthstones and other spells, and summons by anyone but a GM, are refused as they start. mod-pocket-portal, mod-tofu-innkeeper, and mod-tofubots-adjustments refuse their own. GM commands and the server's own teleports carry neither mark and go through. Whoever is there without a teleport that was let through (on foot, in the air, or since before the challenge) is sent home by enforceExile within 5 seconds.
+class ChallengeModes_ExiledGuard : public PlayerScript
+{
+public:
+    ChallengeModes_ExiledGuard() : PlayerScript("ChallengeModes_ExiledGuard", { PLAYERHOOK_ON_BEFORE_TELEPORT }) {}
+
+    bool OnPlayerBeforeTeleport(Player* player, uint32 mapid, float x, float y, float z, float /*orientation*/, uint32 options, Unit* target) override
+    {
+        if (!sChallengeModes->isExiled(player) || !ChallengeModes::isOnGMIsland(mapid, x, y, z))
+            return true;
+        if (player->IsInWorld() && ChallengeModes::isOnGMIsland(player->GetMapId(), player->GetPositionX(), player->GetPositionY(), player->GetPositionZ()))
+            return true; // a step on the island itself, such as Blink
+        Player* summoner = target ? target->ToPlayer() : nullptr;
+        bool const byGm = summoner && summoner->GetSession() && summoner->GetSession()->GetSecurity() > SEC_PLAYER;
+        bool const summoned = ChallengeModes_SummonMark::Answering(player) || (summoner && summoner != player);
+        if ((options & TELE_TO_SPELL) || (summoned && !byGm))
+        {
+            SendSys(player, "You are Exiled: GM Island is closed to you until your challenge is finished.");
+            return false;
+        }
+        player->UpdatePlayerSetting(EXILE_SOURCE, 0, 1);
+        return true;
+    }
+};
+
 void AddSC_mod_challenge_modes()
 {
     new ChallengeModes_WorldScript();
@@ -2097,10 +2261,14 @@ void AddSC_mod_challenge_modes()
     new ChallengeMode_QuestXpOnly();
     new ChallengeMode_IronMan();
     new ChallengeMode_OneRate();
+    new ChallengeMode_Exiled();
     new ChallengeMode_Progression();
     new ChallengeModes_PlayerRules();
     new ChallengeModes_GroupScript();
     new ChallengeModes_SpellScript();
     new ChallengeModes_DkSkipBlock();
     new ChallengeModes_GuildLeaveBlock();
+    new ChallengeModes_NormalFlights();
+    new ChallengeModes_SummonMark();
+    new ChallengeModes_ExiledGuard();
 }
