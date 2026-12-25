@@ -19,6 +19,8 @@
 #include "WorldSession.h"
 #include <algorithm>
 #include <cctype>
+#include <mutex>
+#include <shared_mutex>
 #include <sstream>
 #include <unordered_map>
 
@@ -30,6 +32,11 @@
 #if __has_include("IndividualProgression.h")
 #include "IndividualProgression.h"
 #define TOFU_HAS_INDIVIDUAL_PROGRESSION 1
+#endif
+
+#if __has_include("IndividualProgressionAnnounce.h")
+#include "IndividualProgressionAnnounce.h"
+#define TOFU_HAS_STAGE_NAMES 1
 #endif
 
 namespace
@@ -46,7 +53,10 @@ namespace
     // The five challenges that end at level 80, or, on a full run (all five plus Progression), when the final raid is beaten.
     std::array<ChallengeModeSettings, 5> const FULL_RUN_CHALLENGES = { SETTING_HARDCORE, SETTING_SELF_CRAFTED, SETTING_ITEM_QUALITY_LEVEL, SETTING_ONE_RATE, SETTING_QUEST_XP_ONLY };
 
+    constexpr uint32 SHRINE_TEXT = 900245; // npc_text: where to take challenges
+
     constexpr uint8 FULL_RUN_LEVEL = 80;
+    constexpr uint32 PROGRESSION_QUEST_BASE = 66000; // the hidden quest of stage N is this + N
     constexpr uint32 FINAL_RAID_QUEST = 66018; // mod-individual-progression's hidden quest for its last stage (18, Halion)
     // mod-individual-progression sets index 0 of this source once it has really applied Progression (IndividualProgression.Tofu.InitSettingSource). Until then the character still holds the 18 stage quests of a character without Progression.
     std::string const PROGRESSION_INIT_SOURCE = "mod-tofu-progression";
@@ -460,6 +470,162 @@ std::string ChallengeModes::activeChallengeList(Player* player) const
         list += getDisplayName(setting);
     }
     return list;
+}
+
+// Level 1, or a death knight up to level 55: the characters the shrine shows itself to.
+bool ChallengeModes::canTakeChallenges(Player const* player, std::string* reason) const
+{
+    if (!player || !enabled())
+    {
+        if (reason)
+            *reason = "Challenges are off on this server.";
+        return false;
+    }
+    if (player->GetLevel() > (player->getClass() == CLASS_DEATH_KNIGHT ? 55 : 1))
+    {
+        if (reason)
+            *reason = "Challenges can only be taken at level 1, or up to level 55 on a death knight.";
+        return false;
+    }
+    return true;
+}
+
+bool ChallengeModes::isOfferable(Player* player, ChallengeModeSettings setting) const
+{
+    auto held = [player](ChallengeModeSettings other) { return player->GetPlayerSetting(SETTING_SOURCE, other).value != 0; };
+    if (!player || !IsChallengeIndex(setting) || !challengeEnabled(setting) || held(setting))
+        return false;
+    // Combinations the original module forbids
+    static constexpr std::pair<ChallengeModeSettings, ChallengeModeSettings> EXCLUSIVE[] =
+    {
+        { SETTING_HARDCORE, SETTING_SEMI_HARDCORE }, { SETTING_SLOW_XP_GAIN, SETTING_VERY_SLOW_XP_GAIN }, { SETTING_SELF_CRAFTED, SETTING_IRON_MAN }
+    };
+    for (auto const& [first, second] : EXCLUSIVE)
+        if ((setting == first && held(second)) || (setting == second && held(first)))
+            return false;
+    return true;
+}
+
+bool ChallengeModes::takeChallenge(Player* player, ChallengeModeSettings setting, std::string* reason) const
+{
+    auto refuse = [reason](std::string const& text)
+    {
+        if (reason)
+            *reason = text;
+        return false;
+    };
+
+    if (!canTakeChallenges(player, reason))
+        return false;
+    if (!isOfferable(player, setting))
+        return refuse("This character cannot take that challenge.");
+
+    // Taking a restricting challenge while grouped with unrestricted characters would break the grouping rule
+    if (setting != SETTING_PROGRESSION && groupRestriction && !hasRestrictingChallenge(player))
+        if (Group* group = player->GetGroup())
+            if (!group->isBGGroup() && !group->isBFGroup() && group->GetMembersCount() > 1)
+                return refuse("Leave your group before taking this challenge: challenge characters can only group with other challenge characters.");
+
+    // Hard modes move the character into the challenge guild; check first, so a refusal leaves the character unchanged
+    if (setting != SETTING_PROGRESSION && challengeGuildId && !canJoinChallengeGuild(player, reason))
+        return false;
+
+    if (setting == SETTING_PROGRESSION)
+    {
+#ifdef TOFU_HAS_INDIVIDUAL_PROGRESSION
+        sIndividualProgression->SetProgressionMode(player, true);
+#else
+        player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_PROGRESSION, 1);
+#endif
+    }
+    else
+        player->UpdatePlayerSetting(SETTING_SOURCE, setting, 1);
+
+    // A newly taken challenge is owed its rewards
+    setRewardsPaid(player, setting, false);
+    LOG_INFO("module", "mod-challenge-modes: {} (guid {}) took {}.", player->GetName(), player->GetGUID().GetCounter(), getDisplayName(setting));
+    SendSys(player, "Challenge enabled: " + getDisplayName(setting) + ".");
+    if (setting != SETTING_PROGRESSION)
+        moveToChallengeGuild(player);
+    // mod-individual-xp sets the rate itself at the next XP gain or login; this tells the player now
+    std::string const until = fullRunEnabled ? "until level 80 (on a full run, until you beat the final raid)." : "until level 80.";
+    if (setting == SETTING_ONE_RATE)
+        SendSys(player, "Your XP rate is now locked at x1 by your " + getDisplayName(setting) + " challenge " + until);
+    else if (setting == SETTING_QUEST_XP_ONLY)
+        SendSys(player, "From now on only quests give you XP, " + until);
+    if (isFullRun(player))
+        SendSys(player, "All five challenges and Progression are on: this is a full run. Level 80 pays its rewards, but every rule stays until you beat the final raid.");
+    if ((setting == SETTING_SELF_CRAFTED || setting == SETTING_ITEM_QUALITY_LEVEL) && enforceEquipmentEnabled)
+        scheduleEquipmentCheck(player);
+    updateStatusBuff(player);
+    return true;
+}
+
+// A character without Progression holds every stage quest too, so the stage counts only once mod-individual-progression has really applied the mode.
+static bool ProgressionApplied(Player* player)
+{
+    return sChallengeModes->challengeEnabledForPlayer(SETTING_PROGRESSION, player) && player->GetPlayerSetting(PROGRESSION_INIT_SOURCE, 0).value;
+}
+
+bool ChallengeModes::isProgressionRunning(Player* player) const
+{
+    return player && ProgressionApplied(player) && !player->IsQuestRewarded(FINAL_RAID_QUEST);
+}
+
+bool ChallengeModes::isProgressionFinished(Player* player) const
+{
+    return player && ProgressionApplied(player) && player->IsQuestRewarded(FINAL_RAID_QUEST);
+}
+
+// What still runs comes first, so a character has exactly one buff. The master achievement, not the list of challenges, says that every challenge was finished: a challenge added later takes nothing from who finished before.
+ChallengeStatusBuff ChallengeModes::statusBuffFor(Player* player) const
+{
+    if (!player || !enabled() || !statusBuffEnabled)
+        return CHALLENGE_BUFF_NONE;
+    if (hasRestrictingChallenge(player) || isProgressionRunning(player))
+        return CHALLENGE_BUFF_ACTIVE;
+    bool const challenges = masterAchievementId && player->HasAchieved(masterAchievementId);
+    bool const progression = isProgressionFinished(player);
+    if (challenges && progression)
+        return CHALLENGE_BUFF_BOTH;
+    return challenges ? CHALLENGE_BUFF_CHALLENGES : progression ? CHALLENGE_BUFF_PROGRESSION : CHALLENGE_BUFF_NONE;
+}
+
+std::vector<std::string> ChallengeModes::statusLines(Player* player) const
+{
+    std::vector<std::string> lines;
+    if (!player || !enabled())
+        return lines;
+    for (ChallengeModeSettings setting : ALL_CHALLENGES)
+        if (setting != SETTING_PROGRESSION && challengeEnabledForPlayer(setting, player))
+            lines.push_back(getDisplayName(setting));
+    if (isProgressionRunning(player))
+    {
+        uint32 stage = 0;
+        for (uint32 i = 1; i <= FINAL_RAID_QUEST - PROGRESSION_QUEST_BASE; ++i)
+            if (player->IsQuestRewarded(PROGRESSION_QUEST_BASE + i))
+                stage = i;
+        std::string goal;
+#ifdef TOFU_HAS_STAGE_NAMES
+        for (IPAnnounceStateName const& state : IPAnnounceStates)
+            if (state.level <= stage)
+                goal = state.nextGate;
+#endif
+        lines.push_back(getDisplayName(SETTING_PROGRESSION) + ": " + (goal.empty() ? "stage " + std::to_string(stage) : goal + " (stage " + std::to_string(stage) + ")"));
+    }
+    return lines;
+}
+
+void ChallengeModes::updateStatusBuff(Player* player) const
+{
+    if (!player || !player->IsInWorld() || player->IsBeingTeleported())
+        return;
+    ChallengeStatusBuff const wanted = statusBuffFor(player);
+    for (ChallengeStatusBuff buff : { CHALLENGE_BUFF_ACTIVE, CHALLENGE_BUFF_CHALLENGES, CHALLENGE_BUFF_PROGRESSION, CHALLENGE_BUFF_BOTH })
+        if (buff != wanted && player->HasAura(buff))
+            player->RemoveAurasDueToSpell(buff);
+    if (wanted != CHALLENGE_BUFF_NONE && !player->HasAura(wanted) && sSpellMgr->GetSpellInfo(wanted))
+        player->AddAura(wanted, player);
 }
 
 bool ChallengeModes::isSelfCraftedExempt(ItemTemplate const* proto) const
@@ -1036,6 +1202,9 @@ public:
     void OnStartup() override
     {
         sChallengeModes->buildStartupData();
+        for (ChallengeStatusBuff buff : { CHALLENGE_BUFF_ACTIVE, CHALLENGE_BUFF_CHALLENGES, CHALLENGE_BUFF_PROGRESSION, CHALLENGE_BUFF_BOTH })
+            if (sChallengeModes->statusBuffEnabled && !sSpellMgr->GetSpellInfo(buff))
+                LOG_ERROR("module", "mod-challenge-modes: status buff spell {} is not in Spell.dbc or spell_dbc, so no character gets it.", uint32(buff));
         sChallengeModes->checkTcgCodesTable();
         sChallengeModes->validateTcgCodeRewards();
         sChallengeModes->validateRewardMail();
@@ -1173,6 +1342,7 @@ private:
         sChallengeModes->groupRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.GroupRestriction", true);
         sChallengeModes->enforceEquipmentEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.EnforceEquipment", true);
         sChallengeModes->fullRunEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.FullRun.Enable", true);
+        sChallengeModes->statusBuffEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.StatusBuff.Enable", false);
         sChallengeModes->blockDeathKnightSkip = sConfigMgr->GetOption<bool>("ChallengeModes.BlockDeathKnightSkip", true);
         sChallengeModes->challengeGuildId = sConfigMgr->GetOption<uint32>("ChallengeModes.Guild.Id", 0);
         sChallengeModes->blockGuildLeave = sConfigMgr->GetOption<bool>("ChallengeModes.Guild.BlockLeave", false);
@@ -1804,28 +1974,9 @@ public:
     }
 };
 
+// The shrine only gives directions: challenges are taken in the Journal (mod-forever-journal, Accomplishments), through ChallengeModes::takeChallenge.
 class gobject_challenge_modes : public GameObjectScript
 {
-private:
-    static bool playerSettingEnabled(Player* player, uint8 settingIndex)
-    {
-        return player->GetPlayerSetting(SETTING_SOURCE, settingIndex).value;
-    }
-
-    static bool Offerable(Player* player, ChallengeModeSettings setting)
-    {
-        if (!sChallengeModes->challengeEnabled(setting) || playerSettingEnabled(player, setting))
-            return false;
-        // Combinations the original module forbids
-        if ((setting == SETTING_HARDCORE || setting == SETTING_SEMI_HARDCORE) && (playerSettingEnabled(player, SETTING_HARDCORE) || playerSettingEnabled(player, SETTING_SEMI_HARDCORE)))
-            return false;
-        if ((setting == SETTING_SLOW_XP_GAIN || setting == SETTING_VERY_SLOW_XP_GAIN) && (playerSettingEnabled(player, SETTING_SLOW_XP_GAIN) || playerSettingEnabled(player, SETTING_VERY_SLOW_XP_GAIN)))
-            return false;
-        if ((setting == SETTING_SELF_CRAFTED && playerSettingEnabled(player, SETTING_IRON_MAN)) || (setting == SETTING_IRON_MAN && playerSettingEnabled(player, SETTING_SELF_CRAFTED)))
-            return false;
-        return true;
-    }
-
 public:
     gobject_challenge_modes() : GameObjectScript("gobject_challenge_modes") { }
 
@@ -1835,348 +1986,14 @@ public:
 
         bool CanBeSeen(Player const* player) override
         {
-            if ((player->GetLevel() > 1 && player->getClass() != CLASS_DEATH_KNIGHT) || (player->GetLevel() > 55))
-            {
-                return false;
-            }
-            return sChallengeModes->enabled();
+            return sChallengeModes->canTakeChallenges(player);
         }
     };
 
-    // Gossip actions: the challenge index plus a step offset.
-    static constexpr uint32 ACTION_SHOW_REWARDS = 100; // first popup (description) accepted: show the rewards step
-    static constexpr uint32 ACTION_ACCEPT = 200; // second popup (rewards) accepted: take the challenge
-    static constexpr uint32 ACTION_DECLINE = 300;
-
-    static std::string FormatGold(uint32 copper)
-    {
-        uint32 const gold = copper / 10000;
-        std::string digits = std::to_string(gold);
-        for (int pos = int(digits.size()) - 3; pos > 0; pos -= 3)
-            digits.insert(size_t(pos), ",");
-        std::string text = digits + " gold";
-        if (uint32 silver = (copper % 10000) / 100)
-            text += " " + std::to_string(silver) + " silver";
-        return text;
-    }
-
-    // "%s, Lord of Azeroth" -> "Lord of Azeroth"
-    static std::string CleanTitleText(char const* text)
-    {
-        std::string name = text ? text : "";
-        size_t const pos = name.find("%s");
-        if (pos != std::string::npos)
-            name.erase(pos, 2);
-        while (!name.empty() && (name.front() == ' ' || name.front() == ','))
-            name.erase(0, 1);
-        while (!name.empty() && (name.back() == ' ' || name.back() == ','))
-            name.pop_back();
-        return name;
-    }
-
-    // The title as players read it; "Lord of Azeroth / Lady of Azeroth" when the female text differs.
-    static std::string TitleName(uint32 titleId)
-    {
-        CharTitlesEntry const* entry = sCharTitlesStore.LookupEntry(titleId);
-        if (!entry || !entry->nameMale[0] || !entry->nameMale[0][0])
-            return "title " + std::to_string(titleId);
-        std::string name = CleanTitleText(entry->nameMale[0]);
-        if (entry->nameFemale[0] && entry->nameFemale[0][0])
-        {
-            std::string const female = CleanTitleText(entry->nameFemale[0]);
-            if (!female.empty() && female != name)
-                name += " / " + female;
-        }
-        return name;
-    }
-
-    static std::string ItemName(uint32 itemId)
-    {
-        ItemTemplate const* proto = sObjectMgr->GetItemTemplate(itemId);
-        return proto ? proto->Name1 : "item " + std::to_string(itemId);
-    }
-
-    static std::string AchievementName(uint32 achievementId)
-    {
-        AchievementEntry const* entry = sAchievementStore.LookupEntry(achievementId);
-        return entry && entry->name[0] ? std::string(entry->name[0]) : "achievement " + std::to_string(achievementId);
-    }
-
-    // "the achievement Hardcore Challenge (title: the Unfallen)": the title comes from the core's achievement_reward table (TitleA for Alliance, TitleH for Horde).
-    static std::string AchievementWithTitle(uint32 achievementId)
-    {
-        std::string text = "the achievement " + AchievementName(achievementId);
-        AchievementEntry const* entry = sAchievementStore.LookupEntry(achievementId);
-        AchievementReward const* reward = entry ? sAchievementMgr->GetAchievementReward(entry) : nullptr;
-        if (!reward)
-            return text;
-        uint32 const alliance = reward->titleId[0];
-        uint32 const horde = reward->titleId[1];
-        if (alliance && horde && alliance != horde)
-            text += " (title: " + TitleName(alliance) + " for the Alliance, " + TitleName(horde) + " for the Horde)";
-        else if (alliance || horde)
-            text += " (title: " + TitleName(alliance ? alliance : horde) + ")";
-        return text;
-    }
-
-    // "TCG_SPECTRAL_TIGER" -> "Spectral Tiger"
-    static std::string TcgGroupName(std::string key)
-    {
-        for (std::string const& prefix : { std::string("TCG_"), std::string("PROMO_"), std::string("BLIZZCON_"), std::string("WWI_") })
-            if (key.rfind(prefix, 0) == 0)
-            {
-                key = key.substr(prefix.size());
-                break;
-            }
-        std::string name;
-        bool upper = true;
-        for (char c : key)
-        {
-            if (c == '_')
-            {
-                name += ' ';
-                upper = true;
-                continue;
-            }
-            name += upper ? c : char(std::tolower(static_cast<unsigned char>(c)));
-            upper = false;
-        }
-        return name;
-    }
-
-    // "a, b, and c" (Oxford comma), "a and b", or "a".
-    static std::string JoinList(std::vector<std::string> const& parts)
-    {
-        std::string text;
-        for (size_t i = 0; i < parts.size(); ++i)
-            text += (i ? (i + 1 == parts.size() ? (parts.size() > 2 ? ", and " : " and ") : ", ") : "") + parts[i];
-        return text;
-    }
-
-    // The item a redemption code is for, by its mod-tcg-vendors name when known.
-    static std::string TcgItemName(std::string const& group)
-    {
-        auto info = TCG_REWARD_INFO.find(group);
-        return info != TCG_REWARD_INFO.end() ? std::string(info->second.itemName) : TcgGroupName(group);
-    }
-
-    // The reward list, built from the live conf, one line per level, then how each part is delivered.
-    static std::string DescribeRewards(ChallengeModeSettings setting)
-    {
-        ChallengeDefinition const* def = sChallengeModes->getDefinition(setting);
-        if (!def)
-            return "";
-
-        // Granted on the spot first, then what the reward letter carries.
-        std::map<uint8, std::vector<std::string>> byLevel;
-        bool anyTalents = false, anyAchievement = false, anyAchievementTitle = false, anyTitle = false, anyGold = false, anyItems = false;
-        uint32 codeCount = 0;
-        for (auto const& [level, points] : def->talentRewards)
-            if (points)
-            {
-                byLevel[level].push_back(std::to_string(points) + (points == 1 ? " bonus talent point" : " bonus talent points"));
-                anyTalents = true;
-            }
-        for (auto const& [level, achievements] : def->achievementRewards)
-            for (uint32 achievementId : achievements)
-            {
-                std::string const text = AchievementWithTitle(achievementId);
-                byLevel[level].push_back(text);
-                anyAchievement = true;
-                if (text.find("(title: ") != std::string::npos)
-                    anyAchievementTitle = true;
-            }
-        for (auto const& [level, titles] : def->titleRewards)
-            for (uint32 titleId : titles)
-            {
-                byLevel[level].push_back("the title " + TitleName(titleId));
-                anyTitle = true;
-            }
-        for (auto const& [level, gold] : def->goldRewards)
-            if (gold)
-            {
-                byLevel[level].push_back(FormatGold(gold));
-                anyGold = true;
-            }
-        for (auto const& [level, items] : def->itemRewards)
-            for (ChallengeItemReward const& reward : items)
-            {
-                byLevel[level].push_back(ItemName(reward.itemId) + (reward.count > 1 ? " x" + std::to_string(reward.count) : ""));
-                anyItems = true;
-            }
-        for (auto const& [level, groups] : def->tcgCodeRewards)
-            for (std::string const& group : groups)
-            {
-                byLevel[level].push_back("a redemption code for " + TcgItemName(group));
-                ++codeCount;
-            }
-
-        std::string text = sChallengeModes->getDisplayName(setting) + " rewards:";
-        if (byLevel.empty())
-            return text + "\nNo rewards are set for this challenge yet.";
-        for (auto const& [level, rewards] : byLevel)
-            text += "\nLevel " + std::to_string(level) + ": " + JoinList(rewards) + ".";
-
-        std::vector<std::string> atOnce;
-        if (anyTalents)
-            atOnce.push_back("the talent points");
-        if (anyAchievement)
-            atOnce.push_back("the achievement");
-        if (anyAchievementTitle || anyTitle)
-            atOnce.push_back(anyAchievement ? "its title" : "the title");
-        std::vector<std::string> byLetter;
-        if (anyGold)
-            byLetter.push_back("the gold");
-        if (anyItems)
-            byLetter.push_back("the items");
-        if (codeCount)
-            byLetter.push_back(codeCount == 1 ? "the redemption code" : "the redemption codes");
-
-        if (!atOnce.empty())
-        {
-            std::string sentence = JoinList(atOnce) + (atOnce.size() == 1 && atOnce.front() != "the talent points" ? " is" : " are") + " granted at once.";
-            sentence[0] = char(std::toupper(static_cast<unsigned char>(sentence[0])));
-            text += "\n" + sentence;
-        }
-        if (!byLetter.empty())
-        {
-            CreatureTemplate const* sender = sChallengeModes->rewardMailSender ? sObjectMgr->GetCreatureTemplate(sChallengeModes->rewardMailSender) : nullptr;
-            std::string sentence = JoinList(byLetter) + (byLetter.size() == 1 && byLetter.front() != "the items" && byLetter.front() != "the redemption codes" ? " arrives" : " arrive") + (sender ? " in a letter from " + sender->Name + "." : " by mail.");
-            sentence[0] = char(std::toupper(static_cast<unsigned char>(sentence[0])));
-            text += "\n" + sentence;
-        }
-
-        // The master achievement (ChallengeModes.Master.AchievementId), shown on every challenge that grants an achievement itself.
-        uint32 const masterId = sChallengeModes->masterAchievementId;
-        if (masterId && !def->achievementRewards.empty() && sAchievementStore.LookupEntry(masterId))
-        {
-            uint32 count = 0;
-            for (ChallengeModeSettings other : ALL_CHALLENGES)
-                if (sChallengeModes->challengeEnabled(other))
-                    if (ChallengeDefinition const* otherDef = sChallengeModes->getDefinition(other))
-                        if (!otherDef->achievementRewards.empty())
-                            ++count;
-            std::vector<std::string> masterRewards = { AchievementWithTitle(masterId) };
-            if (sChallengeModes->masterGoldReward)
-                masterRewards.push_back(FormatGold(sChallengeModes->masterGoldReward));
-            for (std::string const& group : sChallengeModes->masterTcgCodeRewards)
-                masterRewards.push_back("a redemption code for " + TcgItemName(group));
-            text += "\n\nEarn all " + std::to_string(count) + " challenge achievements on one character for " + JoinList(masterRewards) + ".";
-        }
-
-        if (sChallengeModes->fullRunEnabled && sAchievementStore.LookupEntry(FULL_RUN_ACHIEVEMENT))
-            text += "\n\nTake all five challenges and Progression together, and keep their rules until you beat the final raid, for " + AchievementWithTitle(FULL_RUN_ACHIEVEMENT) + ".";
-        return text;
-    }
-
-    static void ShowChallengeList(Player* player, ObjectGuid guid)
-    {
-        ClearGossipMenuFor(player);
-        for (ChallengeModeSettings setting : ALL_CHALLENGES)
-        {
-            if (!Offerable(player, setting))
-                continue;
-            std::string popup = sChallengeModes->describe(setting);
-            if (std::string const groupRule = sChallengeModes->describeGroupRule(setting); !groupRule.empty())
-                popup += "\n\n" + groupRule;
-            popup += "\n\nAccept to see the rewards. Nothing is taken yet.";
-            AddGossipItemFor(player, GOSSIP_ICON_CHAT, sChallengeModes->getDisplayName(setting), 0, ACTION_SHOW_REWARDS + setting, popup, 0, false);
-        }
-        SendGossipMenuFor(player, 12669, guid);
-    }
-
-    static void ShowRewardsStep(Player* player, ObjectGuid guid, ChallengeModeSettings setting)
-    {
-        ClearGossipMenuFor(player);
-        std::string const name = sChallengeModes->getDisplayName(setting);
-        std::string const popup = DescribeRewards(setting) + "\n\nAccept the " + name + " challenge? This cannot be undone.";
-        AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Accept " + name, 0, ACTION_ACCEPT + setting, popup, 0, false);
-        AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Decline", 0, ACTION_DECLINE, "", 0, false);
-        SendGossipMenuFor(player, 12669, guid);
-    }
-
     bool OnGossipHello(Player* player, GameObject* go) override
     {
-        std::string const list = sChallengeModes->activeChallengeList(player);
-        SendSys(player, list.empty() ? "You have no challenges active." : "Active challenges: " + list + ".");
-        ShowChallengeList(player, go->GetGUID());
-        return true;
-    }
-
-    bool OnGossipSelect(Player* player, GameObject* go, uint32 /*sender*/, uint32 action) override
-    {
-        if (action >= ACTION_SHOW_REWARDS && action < ACTION_ACCEPT)
-        {
-            uint32 const index = action - ACTION_SHOW_REWARDS;
-            if (IsChallengeIndex(uint8(index)) && Offerable(player, ChallengeModeSettings(index)))
-            {
-                ShowRewardsStep(player, go->GetGUID(), ChallengeModeSettings(index));
-                return true;
-            }
-            CloseGossipMenuFor(player);
-            return true;
-        }
-
-        CloseGossipMenuFor(player);
-        if (action < ACTION_ACCEPT || action >= ACTION_DECLINE)
-            return true; // Decline, or an unknown action
-        uint32 const index = action - ACTION_ACCEPT;
-        if (!IsChallengeIndex(uint8(index)) || !Offerable(player, ChallengeModeSettings(index)))
-            return true;
-        ChallengeModeSettings const setting = ChallengeModeSettings(index);
-
-        // Taking a restricting challenge while grouped with unrestricted characters would break the grouping rule
-        if (setting != SETTING_PROGRESSION && sChallengeModes->groupRestriction && !sChallengeModes->hasRestrictingChallenge(player))
-        {
-            if (Group* group = player->GetGroup())
-            {
-                if (!group->isBGGroup() && !group->isBFGroup() && group->GetMembersCount() > 1)
-                {
-                    SendSys(player, "Leave your group before taking this challenge: challenge characters can only group with other challenge characters.");
-                    return true;
-                }
-            }
-        }
-
-        // Hard modes move the character into the challenge guild; check first, so a refusal leaves the character unchanged
-        if (setting != SETTING_PROGRESSION && sChallengeModes->challengeGuildId)
-        {
-            std::string reason;
-            if (!sChallengeModes->canJoinChallengeGuild(player, &reason))
-            {
-                SendSys(player, reason);
-                return true;
-            }
-        }
-
-        if (setting == SETTING_PROGRESSION)
-        {
-#ifdef TOFU_HAS_INDIVIDUAL_PROGRESSION
-            sIndividualProgression->SetProgressionMode(player, true);
-#else
-            player->UpdatePlayerSetting(SETTING_SOURCE, SETTING_PROGRESSION, 1);
-#endif
-        }
-        else
-        {
-            player->UpdatePlayerSetting(SETTING_SOURCE, setting, 1);
-        }
-
-        // A newly taken challenge is owed its rewards
-        sChallengeModes->setRewardsPaid(player, setting, false);
-        SendSys(player, "Challenge enabled: " + sChallengeModes->getDisplayName(setting) + ".");
-        if (setting != SETTING_PROGRESSION)
-            sChallengeModes->moveToChallengeGuild(player);
-        // mod-individual-xp sets the rate itself at the next XP gain or login; this tells the player now
-        std::string const until = sChallengeModes->fullRunEnabled ? "until level 80 (on a full run, until you beat the final raid)." : "until level 80.";
-        if (setting == SETTING_ONE_RATE)
-            SendSys(player, "Your XP rate is now locked at x1 by your One Rate challenge " + until);
-        else if (setting == SETTING_QUEST_XP_ONLY)
-            SendSys(player, "From now on only quests give you XP, " + until);
-        if (sChallengeModes->isFullRun(player))
-            SendSys(player, "All five challenges and Progression are on: this is a full run. Level 80 pays its rewards, but every rule stays until you beat the final raid.");
-        if ((setting == SETTING_SELF_CRAFTED || setting == SETTING_ITEM_QUALITY_LEVEL) && sChallengeModes->enforceEquipmentEnabled)
-            sChallengeModes->scheduleEquipmentCheck(player);
+        ClearGossipMenuFor(player);
+        SendGossipMenuFor(player, SHRINE_TEXT, go->GetGUID());
         return true;
     }
 
@@ -2184,6 +2001,41 @@ public:
     {
         return new gobject_challenge_modesAI(object);
     }
+};
+
+// Keeps the status buff true to the character, whatever changed it (a challenge taken or ended, a raid stage, a GM command). World::Update calls this after the maps are done, so no map thread touches the players.
+class ChallengeModes_StatusBuff : public WorldScript
+{
+public:
+    ChallengeModes_StatusBuff() : WorldScript("ChallengeModes_StatusBuff") {}
+
+    void OnUpdate(uint32 diff) override
+    {
+        _elapsed += diff;
+        if (_elapsed < STATUS_BUFF_INTERVAL)
+            return;
+        _elapsed = 0;
+        // Off: one last round takes the buffs off after a .reload config.
+        bool const on = sChallengeModes->enabled() && sChallengeModes->statusBuffEnabled;
+        if (!on && !_wasOn)
+            return;
+        _wasOn = on;
+        // Collected first: putting an aura on can look players up, which takes the same lock.
+        std::vector<Player*> characters;
+        {
+            std::shared_lock<std::shared_mutex> lock(*HashMapHolder<Player>::GetLock());
+            for (auto const& [guid, player] : ObjectAccessor::GetPlayers())
+                if (player && IsPlayerMadeCharacter(player))
+                    characters.push_back(player);
+        }
+        for (Player* player : characters)
+            sChallengeModes->updateStatusBuff(player);
+    }
+
+private:
+    static constexpr uint32 STATUS_BUFF_INTERVAL = 5000;
+    uint32 _elapsed = 0;
+    bool _wasOn = true; // a buff saved while the switch was on is taken off after a restart with it off
 };
 
 // Add all scripts in one
@@ -2213,6 +2065,7 @@ void AddSC_mod_challenge_modes()
 {
     new ChallengeModes_WorldScript();
     new gobject_challenge_modes();
+    new ChallengeModes_StatusBuff();
     new ChallengeMode_Hardcore();
     new ChallengeMode_SemiHardcore();
     new ChallengeMode_SelfCrafted();

@@ -37,6 +37,16 @@ enum ChallengeModeSettings
     SETTING_FULL_RUN_CREDIT    = 13  // state flag: 0 none, 1 the achievement for a finished full run is owed (GM mode blocked it, retried at login), 2 given
 };
 
+// The status buff: one permanent aura that says what a character is on, or what it finished. Rows in spell_dbc and the client's Spell.dbc; mod-forever-journal's addon writes the list into the tooltip of CHALLENGE_BUFF_ACTIVE.
+enum ChallengeStatusBuff : uint32
+{
+    CHALLENGE_BUFF_NONE        = 0,
+    CHALLENGE_BUFF_ACTIVE      = 900080, // at least one challenge, or Progression, is running
+    CHALLENGE_BUFF_CHALLENGES  = 900081, // finished every challenge (has the master achievement)
+    CHALLENGE_BUFF_PROGRESSION = 900082, // finished Progression, taken at the start and played through the final raid
+    CHALLENGE_BUFF_BOTH        = 900083  // finished both
+};
+
 constexpr uint8 CHALLENGE_MODE_COUNT = 11; // indexes 0 to 10; HARDCORE_DEAD (8) is skipped wherever modes are iterated
 
 enum AllowedProfessions
@@ -81,6 +91,7 @@ public:
     bool enforceEquipmentEnabled = true;
     bool fullRunEnabled = true; // ChallengeModes.FullRun.Enable: all five challenges and Progression together stay on past level 80 until the final raid is beaten
     bool blockDeathKnightSkip = true; // ChallengeModes.BlockDeathKnightSkip: challenge characters cannot use mod-skip-dk-starting-area's skip at the Lich King
+    bool statusBuffEnabled = false; // ChallengeModes.StatusBuff.Enable
     uint32 challengeGuildId = 0; // ChallengeModes.Guild.Id: guild that challenge characters are moved into (0 = off)
     bool blockGuildLeave = false; // ChallengeModes.Guild.BlockLeave: non-GM challenge characters cannot /gquit that guild
     uint32 itemQualityMax = ITEM_QUALITY_UNCOMMON;
@@ -124,6 +135,16 @@ public:
     void setRewardsPaid(Player* player, ChallengeModeSettings setting, bool paid) const;
     [[nodiscard]] uint8 lastRewardLevel(ChallengeModeSettings setting) const; // the DisableLevel, or the highest level with a reward for a challenge without one
     std::string activeChallengeList(Player* player) const;
+    // Taking challenges, for the Journal's pages (the shrine only gives directions). A refusal comes with its reason, a sentence for the player.
+    bool canTakeChallenges(Player const* player, std::string* reason = nullptr) const; // challenges are on, and the character is level 1, or a death knight up to level 55
+    bool isOfferable(Player* player, ChallengeModeSettings setting) const; // the mode is on, not held, and does not exclude one that is held
+    bool takeChallenge(Player* player, ChallengeModeSettings setting, std::string* reason = nullptr) const; // checks everything, then turns the challenge on for good
+    // The status buff. statusLines is what its tooltip lists: each active challenge, then "Progression: <next goal> (stage N)".
+    bool isProgressionRunning(Player* player) const; // taken, applied, and the final raid not beaten
+    bool isProgressionFinished(Player* player) const; // taken, applied, and the final raid beaten; false for a character that never took it
+    ChallengeStatusBuff statusBuffFor(Player* player) const;
+    std::vector<std::string> statusLines(Player* player) const;
+    void updateStatusBuff(Player* player) const; // puts the right buff on and takes the others off
     bool isSelfCraftedExempt(ItemTemplate const* proto) const;
     // The shrine's rules text ("Hardcore: if you die, ..."), and its grouping sentence (empty for Progression). mod-forever-journal shows the same text.
     std::string describe(ChallengeModeSettings setting) const;

@@ -39,6 +39,15 @@ ChallengeModes.GroupRestriction = 1
 
 ChallengeModes.FullRun.Enable = 1
 
+#    ChallengeModes.StatusBuff.Enable
+#        Description: A permanent buff that shows the challenges and Progression a character is on, or that it finished every challenge, Progression, or both. Checked every 5 seconds. Random and addclass bots never have it.
+#            Needs spells 900080 to 900083 in spell_dbc and in the client's Spell.dbc.
+#        Default:     0 - Disabled (buffs already on characters are taken off)
+#                     1 - Enabled
+#
+
+ChallengeModes.StatusBuff.Enable = 0
+
 #    ChallengeModes.EnforceEquipment
 #        Description: Self Crafted and Green Quality safety net. Items equipped without the normal equip check (playerbots autogear, bot factory gear) are moved to the bags, or mailed when the bags are full.
 #            The same check runs at login and when one of these challenges is taken.
