@@ -37,7 +37,7 @@ enum ChallengeModeSettings
     SETTING_FULL_RUN_CREDIT    = 13  // state flag: 0 none, 1 the achievement for a finished full run is owed (GM mode blocked it, retried at login), 2 given
 };
 
-// The status buff: one permanent aura that says what a character is on, or what it finished. Rows in spell_dbc and the client's Spell.dbc; mod-forever-journal's addon writes the list into the tooltip of CHALLENGE_BUFF_ACTIVE.
+// The status buff: one permanent aura that says what a character is on, or what it finished. Rows in spell_dbc and the client's Spell.dbc; mod-forever-journal's addon writes the list into the tooltip of each.
 enum ChallengeStatusBuff : uint32
 {
     CHALLENGE_BUFF_NONE        = 0,
@@ -139,7 +139,7 @@ public:
     bool canTakeChallenges(Player const* player, std::string* reason = nullptr) const; // challenges are on, and the character is level 1, or a death knight up to level 55
     bool isOfferable(Player* player, ChallengeModeSettings setting) const; // the mode is on, not held, and does not exclude one that is held
     bool takeChallenge(Player* player, ChallengeModeSettings setting, std::string* reason = nullptr) const; // checks everything, then turns the challenge on for good
-    // The status buff. statusLines is what its tooltip lists: each active challenge, then "Progression: <next goal> (stage N)".
+    // The status buff. statusLines is what its tooltip lists under its own text. Running: each active challenge, then "Progression: <next goal> (stage N)". Finished: each finished challenge, "Progression: <last stage's name> (stage 18)", or both. Empty without a buff.
     bool isProgressionRunning(Player* player) const; // taken, applied, and the final raid not beaten
     bool isProgressionFinished(Player* player) const; // taken, applied, and the final raid beaten; false for a character that never took it
     ChallengeStatusBuff statusBuffFor(Player* player) const;

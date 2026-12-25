@@ -594,24 +594,29 @@ ChallengeStatusBuff ChallengeModes::statusBuffFor(Player* player) const
 std::vector<std::string> ChallengeModes::statusLines(Player* player) const
 {
     std::vector<std::string> lines;
-    if (!player || !enabled())
+    ChallengeStatusBuff const buff = statusBuffFor(player);
+    if (buff == CHALLENGE_BUFF_NONE)
         return lines;
-    for (ChallengeModeSettings setting : ALL_CHALLENGES)
-        if (setting != SETTING_PROGRESSION && challengeEnabledForPlayer(setting, player))
-            lines.push_back(getDisplayName(setting));
-    if (isProgressionRunning(player))
+    bool const running = buff == CHALLENGE_BUFF_ACTIVE;
+
+    if (buff != CHALLENGE_BUFF_PROGRESSION)
+        for (ChallengeModeSettings setting : ALL_CHALLENGES)
+            if (setting != SETTING_PROGRESSION && (running ? challengeEnabledForPlayer(setting, player) : isCompleted(player, setting)))
+                lines.push_back(getDisplayName(setting));
+
+    if (running ? isProgressionRunning(player) : buff != CHALLENGE_BUFF_CHALLENGES)
     {
         uint32 stage = 0;
         for (uint32 i = 1; i <= FINAL_RAID_QUEST - PROGRESSION_QUEST_BASE; ++i)
             if (player->IsQuestRewarded(PROGRESSION_QUEST_BASE + i))
                 stage = i;
-        std::string goal;
+        std::string text;
 #ifdef TOFU_HAS_STAGE_NAMES
         for (IPAnnounceStateName const& state : IPAnnounceStates)
             if (state.level <= stage)
-                goal = state.nextGate;
+                text = running ? state.nextGate : state.name;
 #endif
-        lines.push_back(getDisplayName(SETTING_PROGRESSION) + ": " + (goal.empty() ? "stage " + std::to_string(stage) : goal + " (stage " + std::to_string(stage) + ")"));
+        lines.push_back(getDisplayName(SETTING_PROGRESSION) + ": " + (text.empty() ? "stage " + std::to_string(stage) : text + " (stage " + std::to_string(stage) + ")"));
     }
     return lines;
 }
