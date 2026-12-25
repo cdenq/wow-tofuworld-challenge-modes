@@ -40,8 +40,8 @@ ChallengeModes.GroupRestriction = 1
 ChallengeModes.FullRun.Enable = 1
 
 #    ChallengeModes.StatusBuff.Enable
-#        Description: A permanent buff that shows the challenges and Progression a character is on, or that it finished every challenge, Progression, or both. Checked every 5 seconds. Random and addclass bots never have it.
-#            Needs spells 900080 to 900083 in spell_dbc and in the client's Spell.dbc.
+#        Description: A permanent buff that shows the challenges and Progression a character is on, or what it finished: some challenges, every challenge, Progression, or every challenge and Progression. Checked every 5 seconds. Random and addclass bots never have it.
+#            Needs spells 900080 to 900084 in spell_dbc and in the client's Spell.dbc.
 #        Default:     0 - Disabled (buffs already on characters are taken off)
 #                     1 - Enabled
 #

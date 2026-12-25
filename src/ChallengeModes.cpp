@@ -588,35 +588,41 @@ ChallengeStatusBuff ChallengeModes::statusBuffFor(Player* player) const
     bool const progression = isProgressionFinished(player);
     if (challenges && progression)
         return CHALLENGE_BUFF_BOTH;
-    return challenges ? CHALLENGE_BUFF_CHALLENGES : progression ? CHALLENGE_BUFF_PROGRESSION : CHALLENGE_BUFF_NONE;
+    if (challenges)
+        return CHALLENGE_BUFF_CHALLENGES;
+    if (progression)
+        return CHALLENGE_BUFF_PROGRESSION;
+    for (ChallengeModeSettings setting : ALL_CHALLENGES)
+        if (setting != SETTING_PROGRESSION && isCompleted(player, setting))
+            return CHALLENGE_BUFF_SOME;
+    return CHALLENGE_BUFF_NONE;
 }
 
 std::vector<std::string> ChallengeModes::statusLines(Player* player) const
 {
     std::vector<std::string> lines;
     ChallengeStatusBuff const buff = statusBuffFor(player);
-    if (buff == CHALLENGE_BUFF_NONE)
+    if (buff != CHALLENGE_BUFF_ACTIVE && buff != CHALLENGE_BUFF_SOME)
         return lines;
     bool const running = buff == CHALLENGE_BUFF_ACTIVE;
 
-    if (buff != CHALLENGE_BUFF_PROGRESSION)
-        for (ChallengeModeSettings setting : ALL_CHALLENGES)
-            if (setting != SETTING_PROGRESSION && (running ? challengeEnabledForPlayer(setting, player) : isCompleted(player, setting)))
-                lines.push_back(getDisplayName(setting));
+    for (ChallengeModeSettings setting : ALL_CHALLENGES)
+        if (setting != SETTING_PROGRESSION && (running ? challengeEnabledForPlayer(setting, player) : isCompleted(player, setting)))
+            lines.push_back(getDisplayName(setting));
 
-    if (running ? isProgressionRunning(player) : buff != CHALLENGE_BUFF_CHALLENGES)
+    if (running && isProgressionRunning(player))
     {
         uint32 stage = 0;
         for (uint32 i = 1; i <= FINAL_RAID_QUEST - PROGRESSION_QUEST_BASE; ++i)
             if (player->IsQuestRewarded(PROGRESSION_QUEST_BASE + i))
                 stage = i;
-        std::string text;
+        std::string goal;
 #ifdef TOFU_HAS_STAGE_NAMES
         for (IPAnnounceStateName const& state : IPAnnounceStates)
             if (state.level <= stage)
-                text = running ? state.nextGate : state.name;
+                goal = state.nextGate;
 #endif
-        lines.push_back(getDisplayName(SETTING_PROGRESSION) + ": " + (text.empty() ? "stage " + std::to_string(stage) : text + " (stage " + std::to_string(stage) + ")"));
+        lines.push_back(getDisplayName(SETTING_PROGRESSION) + ": " + (goal.empty() ? "stage " + std::to_string(stage) : goal + " (stage " + std::to_string(stage) + ")"));
     }
     return lines;
 }
@@ -626,7 +632,7 @@ void ChallengeModes::updateStatusBuff(Player* player) const
     if (!player || !player->IsInWorld() || player->IsBeingTeleported())
         return;
     ChallengeStatusBuff const wanted = statusBuffFor(player);
-    for (ChallengeStatusBuff buff : { CHALLENGE_BUFF_ACTIVE, CHALLENGE_BUFF_CHALLENGES, CHALLENGE_BUFF_PROGRESSION, CHALLENGE_BUFF_BOTH })
+    for (ChallengeStatusBuff buff : { CHALLENGE_BUFF_ACTIVE, CHALLENGE_BUFF_CHALLENGES, CHALLENGE_BUFF_PROGRESSION, CHALLENGE_BUFF_BOTH, CHALLENGE_BUFF_SOME })
         if (buff != wanted && player->HasAura(buff))
             player->RemoveAurasDueToSpell(buff);
     if (wanted != CHALLENGE_BUFF_NONE && !player->HasAura(wanted) && sSpellMgr->GetSpellInfo(wanted))
@@ -1207,7 +1213,7 @@ public:
     void OnStartup() override
     {
         sChallengeModes->buildStartupData();
-        for (ChallengeStatusBuff buff : { CHALLENGE_BUFF_ACTIVE, CHALLENGE_BUFF_CHALLENGES, CHALLENGE_BUFF_PROGRESSION, CHALLENGE_BUFF_BOTH })
+        for (ChallengeStatusBuff buff : { CHALLENGE_BUFF_ACTIVE, CHALLENGE_BUFF_CHALLENGES, CHALLENGE_BUFF_PROGRESSION, CHALLENGE_BUFF_BOTH, CHALLENGE_BUFF_SOME })
             if (sChallengeModes->statusBuffEnabled && !sSpellMgr->GetSpellInfo(buff))
                 LOG_ERROR("module", "mod-challenge-modes: status buff spell {} is not in Spell.dbc or spell_dbc, so no character gets it.", uint32(buff));
         sChallengeModes->checkTcgCodesTable();
