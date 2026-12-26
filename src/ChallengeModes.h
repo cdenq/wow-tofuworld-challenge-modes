@@ -29,7 +29,7 @@ enum ChallengeModeSettings
     SETTING_VERY_SLOW_XP_GAIN  = 5, // retired on Tofu Worldview
     SETTING_QUEST_XP_ONLY      = 6, // shown in game as "Wayfarer"
     SETTING_IRON_MAN           = 7, // retired on Tofu Worldview
-    HARDCORE_DEAD              = 8, // state flag, not a challenge
+    HARDCORE_DEAD              = 8, // state flag, not a challenge: died on Hardcore (ChallengeModes::isFallen)
     SETTING_ONE_RATE           = 9, // Tofu Worldview: shown in game as "The Long Road"
     SETTING_PROGRESSION        = 10, // Tofu Worldview: read by mod-individual-progression (IndividualProgression.Tofu.ModeSettingIndex)
     SETTING_COMPLETED          = 11, // state flag: bitmask (1 << challenge index) of challenges finished at their DisableLevel, or, with Progression, when the final raid was beaten
@@ -136,6 +136,8 @@ public:
     bool isHeldByProgression(Player* player) const;
     // A full run: all six challenges and Progression (really applied) on, at any level, and none of the six finished before. Only this earns Making the Impossible Possible.
     bool isFullRun(Player* player) const;
+    // Fallen (Oathfallen, ChallengeModes_Fallen.cpp): on Hardcore, and it has died. Only a GM pardon ends it.
+    bool isFallen(Player* player) const;
     // Two characters may share a group when both or neither are restricted, or when Progression holds one at level 80 and the other has finished a challenge.
     bool canGroupTogether(Player* first, Player* second) const;
     // The same rule for goods, when the other character may be offline: whether `player` may take from, or sell to, that character. GMs are free on both sides.

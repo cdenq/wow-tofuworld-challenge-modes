@@ -5,6 +5,7 @@
 // From SC
 void AddSC_mod_challenge_modes();
 void AddSC_mod_challenge_modes_hardcore_flight();
+void AddSC_mod_challenge_modes_fallen();
 
 // Add all
 // cf. the naming convention https://github.com/azerothcore/azerothcore-wotlk/blob/master/doc/changelog/master.md#how-to-upgrade-4
@@ -13,4 +14,5 @@ void Addmod_challenge_modesScripts()
 {
     AddSC_mod_challenge_modes();
     AddSC_mod_challenge_modes_hardcore_flight();
+    AddSC_mod_challenge_modes_fallen();
 }

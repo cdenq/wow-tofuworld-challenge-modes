@@ -3,6 +3,7 @@
  */
 
 #include "ChallengeModes.h"
+#include "ChallengeModes_Fallen.h"
 #include "AccountMgr.h"
 #include "AchievementMgr.h"
 #include "AuctionHouseMgr.h"
@@ -498,8 +499,8 @@ void ChallengeModes::settleFullRun(Player* player) const
     if (!player || !enabled())
         return;
 
-    // A dead Hardcore character stays dead: nothing ends or completes for it any more.
-    if (challengeEnabledForPlayer(SETTING_HARDCORE, player) && player->GetPlayerSetting(SETTING_SOURCE, HARDCORE_DEAD).value)
+    // Nothing ends or completes for a fallen Hardcore character.
+    if (isFallen(player))
         return;
 
     bool const fullRun = isFullRun(player); // asked before anything ends: a full run needs every challenge still on
@@ -627,6 +628,8 @@ bool ChallengeModes::takeChallenge(Player* player, ChallengeModeSettings setting
         return false;
     if (!isOfferable(player, setting))
         return refuse("This character cannot take that challenge.");
+    if (isFallen(player))
+        return refuse("An Oathfallen character cannot take a challenge.");
 
     // Taking a restricting challenge while grouped with unrestricted characters would break the grouping rule
     if (setting != SETTING_PROGRESSION && groupRestriction && !hasRestrictingChallenge(player))
@@ -855,7 +858,8 @@ bool ChallengeModes::turnOffInstantFlight(Player* player) const
 
 bool ChallengeModes::isExiled(Player* player) const
 {
-    return player && challengeEnabledForPlayer(SETTING_EXILED, player);
+    // A fallen character lives on GM Island.
+    return player && challengeEnabledForPlayer(SETTING_EXILED, player) && !isFallen(player);
 }
 
 bool ChallengeModes::isOnGMIsland(uint32 mapId, float x, float y, float z)
@@ -1018,7 +1022,7 @@ std::string ChallengeModes::describe(ChallengeModeSettings setting) const
     switch (setting)
     {
         case SETTING_HARDCORE:
-            return "Hardcore: if you die, this character is dead for good." + EndsText();
+            return "Hardcore: if you die, this character is Oathfallen for good. It can only walk and talk on GM Island." + EndsText();
         case SETTING_SELF_CRAFTED:
             return "Self-Made: you can only equip items you crafted yourself. Exempt: items needed for a quest, starting weapons and gear, tools such as fishing poles, shirts, tabards, and bags." + AlsoAllowed(setting) + EndsText();
         case SETTING_ITEM_QUALITY_LEVEL:
@@ -1603,7 +1607,8 @@ public:
     // Rewards every level crossed (a Level-Up Token or a GM command can skip levels), then ends the challenge at its DisableLevel. With Progression it stays on until the final raid is beaten (settleFullRun).
     void OnPlayerLevelChanged(Player* player, uint8 oldlevel) override
     {
-        if (!sChallengeModes->challengeEnabledForPlayer(settingName, player))
+        // A GM can still level a fallen character. That pays nothing and ends nothing until it is pardoned.
+        if (!sChallengeModes->challengeEnabledForPlayer(settingName, player) || sChallengeModes->isFallen(player))
         {
             return;
         }
@@ -1632,75 +1637,30 @@ protected:
     ChallengeModeSettings settingName;
 };
 
+// A Hardcore death makes the character Oathfallen (ChallengeModes_Fallen.cpp). The two kill hooks run inside the kill, before the core's own death handling in the character's next update; the last one catches a revive of a character whose death none of them saw.
 class ChallengeMode_Hardcore : public ChallengeMode
 {
 public:
     ChallengeMode_Hardcore() : ChallengeMode("ChallengeMode_Hardcore", SETTING_HARDCORE) {}
 
-    static void KickDead(Player* player)
+    static void Died(Player* player)
     {
-        if (player->GetSession())
-            player->GetSession()->KickPlayer(std::string("This Hardcore character has died and can no longer be played."));
+        if (sChallengeModes->challengeEnabledForPlayer(SETTING_HARDCORE, player))
+            TofuFallen::Fall(player);
     }
 
-    void OnPlayerLogin(Player* player) override
-    {
-        if (!sChallengeModes->challengeEnabledForPlayer(SETTING_HARDCORE, player) || !player->GetPlayerSetting(SETTING_SOURCE, HARDCORE_DEAD).value)
-        {
-            return;
-        }
-        player->KillPlayer();
-        KickDead(player);
-    }
+    void OnPlayerJustDied(Player* player) override { Died(player); }
+    void OnPlayerPVPKill(Player* /*killer*/, Player* killed) override { Died(killed); }
+    void OnPlayerKilledByCreature(Creature* /*killer*/, Player* killed) override { Died(killed); }
 
-    void OnPlayerJustDied(Player* player) override
+    void OnPlayerResurrect(Player* player, float /*restore_percent*/, bool& applySickness) override
     {
-        if (!sChallengeModes->challengeEnabledForPlayer(SETTING_HARDCORE, player))
-        {
+        // An offline pardon brings the character back to life while it loads.
+        if (TofuFallen::PardonPending(player))
             return;
-        }
-        player->UpdatePlayerSetting(SETTING_SOURCE, HARDCORE_DEAD, 1);
-        SendSys(player, "Your Hardcore character has died. This character can no longer be played.");
-    }
-
-    void OnPlayerReleasedGhost(Player* player) override
-    {
-        if (!sChallengeModes->challengeEnabledForPlayer(SETTING_HARDCORE, player))
-        {
-            return;
-        }
-        player->UpdatePlayerSetting(SETTING_SOURCE, HARDCORE_DEAD, 1);
-        KickDead(player);
-    }
-
-    void OnPlayerPVPKill(Player* /*killer*/, Player* killed) override
-    {
-        if (!sChallengeModes->challengeEnabledForPlayer(SETTING_HARDCORE, killed))
-        {
-            return;
-        }
-        killed->UpdatePlayerSetting(SETTING_SOURCE, HARDCORE_DEAD, 1);
-    }
-
-    void OnPlayerKilledByCreature(Creature* /*killer*/, Player* killed) override
-    {
-        if (!sChallengeModes->challengeEnabledForPlayer(SETTING_HARDCORE, killed))
-        {
-            return;
-        }
-        killed->UpdatePlayerSetting(SETTING_SOURCE, HARDCORE_DEAD, 1);
-    }
-
-    // Last line of defense: resurrection spells are refused in ChallengeModes_SpellScript, but direct revives (GM .revive, bot module code) still land here.
-    void OnPlayerResurrect(Player* player, float /*restore_percent*/, bool& /*applySickness*/) override
-    {
-        if (!sChallengeModes->challengeEnabledForPlayer(SETTING_HARDCORE, player))
-        {
-            return;
-        }
-        player->UpdatePlayerSetting(SETTING_SOURCE, HARDCORE_DEAD, 1);
-        player->KillPlayer();
-        KickDead(player);
+        Died(player);
+        if (sChallengeModes->isFallen(player))
+            applySickness = false;
     }
 };
 
