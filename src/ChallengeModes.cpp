@@ -1544,6 +1544,7 @@ private:
         sChallengeModes->groupRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.GroupRestriction", true);
         sChallengeModes->tradeRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.TradeRestriction", false);
         sChallengeModes->mailRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.MailRestriction", false);
+        LoadIdSet(sChallengeModes->mailExemptItems, sConfigMgr->GetOption<std::string>("ChallengeModes.MailRestriction.ExemptItems", "701001"));
         sChallengeModes->auctionRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.AuctionRestriction", false);
         LoadAuctionBots();
         sChallengeModes->enforceEquipmentEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.EnforceEquipment", true);
@@ -2332,12 +2333,20 @@ public:
         return false;
     }
 
-    // Only items, gold, and cash on delivery count: a plain letter always goes through.
+    // The items of ChallengeModes.MailRestriction.ExemptItems (the Level-Up Token) pass between the characters of one account.
+    static bool MayShare(Player* player, ObjectGuid other, uint32 entry)
+    {
+        return sChallengeModes->mailExemptItems.contains(entry) && player->GetSession()->GetAccountId() == sCharacterCache->GetCharacterAccountIdByGuid(other);
+    }
+
+    // Only items, gold, and cash on delivery count: a plain letter always goes through. The core asks once per item.
     bool OnPlayerCanSendMail(Player* player, ObjectGuid receiver, ObjectGuid /*mailbox*/, std::string& /*subject*/, std::string& /*body*/, uint32 money, uint32 cod, Item* item) override
     {
         if (!sChallengeModes->enabled() || !sChallengeModes->mailRestriction || (!money && !cod && !item))
             return true;
         if (returningMail == player->GetGUID() || sChallengeModes->canDealWith(player, receiver))
+            return true;
+        if (item && !money && !cod && MayShare(player, receiver, item->GetEntry()))
             return true;
         // A challenge character may give things away, but not sell them by mail.
         if (sChallengeModes->hasRestrictingChallenge(player) && !cod)
@@ -2381,6 +2390,14 @@ public:
         Mail const* mail = player->GetMail(mailId);
         if (!mail || MayTakeFrom(player, *mail))
             return true;
+        if (opcode == CMSG_MAIL_TAKE_ITEM && !mail->COD && packet.size() >= 16)
+        {
+            uint32 itemGuid = 0;
+            copy >> itemGuid;
+            for (MailItemInfo const& info : mail->items)
+                if (info.item_guid == itemGuid && ChallengeModes_Dealings::MayShare(player, ObjectGuid::Create<HighGuid::Player>(mail->sender), info.item_template))
+                    return true;
+        }
         SendSys(player, "This letter is not from a challenge character, so you cannot take anything out of it while your challenge runs. You can send it back.");
         player->SendMailResult(mailId, opcode == CMSG_MAIL_TAKE_ITEM ? MAIL_ITEM_TAKEN : MAIL_MONEY_TAKEN, MAIL_ERR_INTERNAL_ERROR);
         return false;

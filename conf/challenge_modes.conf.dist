@@ -38,6 +38,10 @@ ChallengeModes.GroupRestriction = 1
 #        Default:     0 - Disabled
 #                     1 - Enabled
 #
+#    ChallengeModes.MailRestriction.ExemptItems
+#        Description: Item IDs, separated by commas, that MailRestriction lets through between two characters of the same account, without gold or cash on delivery in the letter. 701001 is the Level-Up Token (mod-item-level-up).
+#        Default:     "701001"
+#
 #    ChallengeModes.AuctionRestriction
 #        Description: Such characters can only bid on and buy the auctions of each other and of mod-ah-bot-plus (AuctionHouseBot.GUIDs), and nobody else can buy theirs. The other auctions stay visible.
 #        Default:     0 - Disabled
@@ -46,6 +50,7 @@ ChallengeModes.GroupRestriction = 1
 
 ChallengeModes.TradeRestriction = 0
 ChallengeModes.MailRestriction = 0
+ChallengeModes.MailRestriction.ExemptItems = "701001"
 ChallengeModes.AuctionRestriction = 0
 
 #    ChallengeModes.FullRun.Enable

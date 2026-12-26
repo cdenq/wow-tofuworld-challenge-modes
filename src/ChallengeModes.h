@@ -93,6 +93,7 @@ public:
     bool groupRestriction = true;
     bool tradeRestriction = false; // ChallengeModes.TradeRestriction
     bool mailRestriction = false; // ChallengeModes.MailRestriction
+    std::unordered_set<uint32> mailExemptItems; // ChallengeModes.MailRestriction.ExemptItems: sent and taken freely between characters of one account
     bool auctionRestriction = false; // ChallengeModes.AuctionRestriction
     bool enforceEquipmentEnabled = true;
     bool fullRunEnabled = true; // ChallengeModes.FullRun.Enable: challenges on a character with Progression stay on past level 80 until the final raid is beaten
