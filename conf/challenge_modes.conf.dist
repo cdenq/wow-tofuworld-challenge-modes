@@ -28,6 +28,26 @@ ChallengeModes.Enable = 1
 
 ChallengeModes.GroupRestriction = 1
 
+#    ChallengeModes.TradeRestriction
+#        Description: Characters with at least one active challenge other than Progression can only trade with other such characters (the exception of GroupRestriction at level 80 holds too). GM accounts and bots on a visit (mod-playerbots, TofuSeek) are exempt.
+#        Default:     0 - Disabled
+#                     1 - Enabled
+#
+#    ChallengeModes.MailRestriction
+#        Description: Such characters can take items and gold only out of mail from each other, GM accounts, and the server (auctions, achievements, events, creatures). Checked when a letter is sent and when something is taken out, so letters from before the challenge count too. They can give things away by mail, but cash on delivery only works between them.
+#        Default:     0 - Disabled
+#                     1 - Enabled
+#
+#    ChallengeModes.AuctionRestriction
+#        Description: Such characters can only bid on and buy the auctions of each other and of mod-ah-bot-plus (AuctionHouseBot.GUIDs), and nobody else can buy theirs. The other auctions stay visible.
+#        Default:     0 - Disabled
+#                     1 - Enabled
+#
+
+ChallengeModes.TradeRestriction = 0
+ChallengeModes.MailRestriction = 0
+ChallengeModes.AuctionRestriction = 0
+
 #    ChallengeModes.FullRun.Enable
 #        Description: On a character with Progression, no challenge ends at its DisableLevel: every rule stays until it beats the final raid (mod-individual-progression stage 18, hidden quest 66018, Halion), then all of its challenges end. With all six challenges (Hardcore, Self-Made, Threadbare, The Long Road, Wayfarer, and Exiled) on it is a full run, and also earns achievement 60299, Making the Impossible Possible.
 #            The level rewards still come at their level, once. From level 80 on it can also group with characters that have finished at least one challenge.

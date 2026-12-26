@@ -3,7 +3,10 @@
  */
 
 #include "ChallengeModes.h"
+#include "AccountMgr.h"
 #include "AchievementMgr.h"
+#include "AuctionHouseMgr.h"
+#include "CharacterCache.h"
 #include "Corpse.h"
 #include "DBCStores.h"
 #include "GameTime.h"
@@ -21,7 +24,9 @@
 #include "WorldSession.h"
 #include <algorithm>
 #include <cctype>
+#include <map>
 #include <mutex>
+#include <set>
 #include <shared_mutex>
 #include <sstream>
 #include <unordered_map>
@@ -29,6 +34,11 @@
 #if __has_include("RandomPlayerbotMgr.h")
 #include "RandomPlayerbotMgr.h"
 #define TOFU_HAS_PLAYERBOTS 1
+#endif
+
+#if __has_include("TofuSeek.h")
+#include "TofuSeek.h"
+#define TOFU_HAS_SEEK 1
 #endif
 
 #if __has_include("IndividualProgression.h")
@@ -59,6 +69,8 @@ namespace
     std::string const EXILE_SOURCE = "mod-tofu-challenge-exile"; // player setting 0: 1 while an Exiled character is on GM Island by a teleport that was let through
 
     constexpr uint32 SHRINE_TEXT = 900245; // npc_text: where to take challenges
+
+    std::set<uint32> auctionBots; // AuctionHouseBot.GUIDs of mod-ah-bot-plus; written when the conf is read
 
     constexpr uint8 FULL_RUN_LEVEL = 80;
     constexpr uint32 PROGRESSION_QUEST_BASE = 66000; // the hidden quest of stage N is this + N
@@ -367,6 +379,76 @@ bool ChallengeModes::canGroupTogether(Player* first, Player* second) const
     Player* restricted = firstRestricted ? first : second;
     Player* other = firstRestricted ? second : first;
     return restricted->GetLevel() >= FULL_RUN_LEVEL && isHeldByProgression(restricted) && other->GetPlayerSetting(SETTING_SOURCE, SETTING_COMPLETED).value != 0;
+}
+
+namespace
+{
+    // The module's settings of a character that may be offline.
+    struct DealState
+    {
+        bool restricted = false;
+        bool held = false; // by Progression, at level 80 or higher
+        bool finishedOne = false;
+        bool gm = false;
+    };
+
+    DealState ReadDealState(Player* player)
+    {
+        DealState state;
+        state.restricted = sChallengeModes->hasRestrictingChallenge(player);
+        state.held = state.restricted && player->GetLevel() >= FULL_RUN_LEVEL && sChallengeModes->isHeldByProgression(player);
+        state.finishedOne = player->GetPlayerSetting(SETTING_SOURCE, SETTING_COMPLETED).value != 0;
+        state.gm = player->GetSession() && player->GetSession()->GetSecurity() > SEC_PLAYER;
+        return state;
+    }
+
+    DealState ReadDealState(ObjectGuid guid)
+    {
+        if (Player* player = ObjectAccessor::FindConnectedPlayer(guid))
+            return ReadDealState(player);
+
+        DealState state;
+        std::map<std::string, PlayerSettingVector> settings;
+        CharacterDatabasePreparedStatement* stmt = CharacterDatabase.GetPreparedStatement(CHAR_SEL_CHAR_SETTINGS);
+        stmt->SetData(0, guid.GetCounter());
+        if (PreparedQueryResult result = CharacterDatabase.Query(stmt))
+        {
+            do
+            {
+                Field* fields = result->Fetch();
+                settings[fields[0].Get<std::string>()] = PlayerSettingsStore::ParseSettingsData(fields[1].Get<std::string>());
+            } while (result->NextRow());
+        }
+        auto const value = [&settings](std::string const& source, std::size_t index) -> uint32
+        {
+            auto const it = settings.find(source);
+            return it != settings.end() && index < it->second.size() ? it->second[index].value : 0;
+        };
+
+        for (ChallengeModeSettings setting : ALL_CHALLENGES)
+            if (setting != SETTING_PROGRESSION && sChallengeModes->challengeEnabled(setting) && value(SETTING_SOURCE, setting))
+                state.restricted = true;
+        uint8 const level = sCharacterCache->GetCharacterLevelByGuid(guid);
+        state.held = state.restricted && level >= FULL_RUN_LEVEL && sChallengeModes->fullRunEnabled && sChallengeModes->challengeEnabled(SETTING_PROGRESSION) && value(SETTING_SOURCE, SETTING_PROGRESSION) && value(PROGRESSION_INIT_SOURCE, 0);
+        state.finishedOne = value(SETTING_SOURCE, SETTING_COMPLETED) != 0;
+        uint32 const account = sCharacterCache->GetCharacterAccountIdByGuid(guid);
+        state.gm = account && AccountMgr::GetSecurity(account) > SEC_PLAYER;
+        return state;
+    }
+}
+
+bool ChallengeModes::canDealWith(Player* player, ObjectGuid other) const
+{
+    if (!player || !enabled() || player->GetGUID() == other)
+        return true;
+    DealState const mine = ReadDealState(player);
+    if (mine.gm)
+        return true;
+    DealState const theirs = ReadDealState(other);
+    if (theirs.gm || mine.restricted == theirs.restricted)
+        return true;
+    // Exactly one of them is restricted.
+    return mine.restricted ? mine.held && theirs.finishedOne : theirs.held && mine.finishedOne;
 }
 
 bool ChallengeModes::rewardsPaid(Player* player, ChallengeModeSettings setting) const
@@ -966,8 +1048,13 @@ std::string ChallengeModes::describeGroupRule(ChallengeModeSettings setting) con
 {
     if (setting == SETTING_PROGRESSION)
         return "";
-    std::string const text = "While it is active you can only group with other challenge characters.";
-    return text + (fullRunEnabled ? " With Progression, from level 80, you can also group with characters that have finished a challenge." : "");
+    std::string text = "While it is active you can only group ";
+    text += tradeRestriction ? "and trade with other challenge characters." : "with other challenge characters.";
+    if (mailRestriction)
+        text += " Items and gold in your mail must come from them, a GM, or the server.";
+    if (auctionRestriction)
+        text += " At the auction house you can only buy from them and the auction bot, and only they can buy from you.";
+    return text + (fullRunEnabled ? " With Progression, from level 80, characters that have finished a challenge count too." : "");
 }
 
 bool ChallengeModes::isCompleted(Player* player, ChallengeModeSettings setting) const
@@ -1434,6 +1521,16 @@ private:
         def.rewardMailBody = ExpandLineBreaks(sConfigMgr->GetOption<std::string>(confName + ".RewardMail.Body", "Congratulations on reaching level {LEVEL} on the {MODE} challenge.\n\n{CODES}"));
     }
 
+    // The characters mod-ah-bot-plus sells with: everyone may buy from them.
+    static void LoadAuctionBots()
+    {
+        auctionBots.clear();
+        std::stringstream list(sConfigMgr->GetOption<std::string>("AuctionHouseBot.GUIDs", "0", false));
+        for (std::string token; std::getline(list, token, ',');)
+            if (uint32 const guid = ToUInt(token))
+                auctionBots.insert(guid);
+    }
+
     static void LoadConfig()
     {
         sChallengeModes->challengesEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.Enable", false);
@@ -1441,6 +1538,10 @@ private:
             return;
 
         sChallengeModes->groupRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.GroupRestriction", true);
+        sChallengeModes->tradeRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.TradeRestriction", false);
+        sChallengeModes->mailRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.MailRestriction", false);
+        sChallengeModes->auctionRestriction = sConfigMgr->GetOption<bool>("ChallengeModes.AuctionRestriction", false);
+        LoadAuctionBots();
         sChallengeModes->enforceEquipmentEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.EnforceEquipment", true);
         sChallengeModes->fullRunEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.FullRun.Enable", true);
         sChallengeModes->statusBuffEnabled = sConfigMgr->GetOption<bool>("ChallengeModes.StatusBuff.Enable", false);
@@ -2247,6 +2348,99 @@ public:
     }
 };
 
+// Trade, mail, and auctions (ChallengeModes.TradeRestriction, .MailRestriction, .AuctionRestriction): challenge characters deal only with each other. A letter is checked when it is sent and again when something is taken out of it, so one from before the challenge does not help either. Every packet and hook here runs on the world thread.
+class ChallengeModes_Dealings : public PlayerScript
+{
+public:
+    ChallengeModes_Dealings() : PlayerScript("ChallengeModes_Dealings", { PLAYERHOOK_CAN_INIT_TRADE, PLAYERHOOK_CAN_SEND_MAIL, PLAYERHOOK_CAN_PLACE_AUCTION_BID }) {}
+
+    static inline ObjectGuid returningMail; // who is sending a letter back right now
+
+    bool OnPlayerCanInitTrade(Player* player, Player* target) override
+    {
+        if (!sChallengeModes->enabled() || !sChallengeModes->tradeRestriction || !target)
+            return true;
+#ifdef TOFU_HAS_SEEK
+        // A bot on a visit counts as a challenge character.
+        if (TofuSeek::IsSeeking(player) || TofuSeek::IsSeeking(target))
+            return true;
+#endif
+        if (sChallengeModes->canDealWith(player, target->GetGUID()))
+            return true;
+        std::string const text = "Challenge characters can only trade with other challenge characters.";
+        SendSys(player, text);
+        return false;
+    }
+
+    // Only items, gold, and cash on delivery count: a plain letter always goes through.
+    bool OnPlayerCanSendMail(Player* player, ObjectGuid receiver, ObjectGuid /*mailbox*/, std::string& /*subject*/, std::string& /*body*/, uint32 money, uint32 cod, Item* item) override
+    {
+        if (!sChallengeModes->enabled() || !sChallengeModes->mailRestriction || (!money && !cod && !item))
+            return true;
+        if (returningMail == player->GetGUID() || sChallengeModes->canDealWith(player, receiver))
+            return true;
+        // A challenge character may give things away, but not sell them by mail.
+        if (sChallengeModes->hasRestrictingChallenge(player) && !cod)
+            return true;
+        SendSys(player, sChallengeModes->hasRestrictingChallenge(player) ? "Challenge characters can send cash on delivery only to other challenge characters." : "That character is on a challenge and can only get items and gold from other challenge characters.");
+        return false;
+    }
+
+    bool OnPlayerCanPlaceAuctionBid(Player* player, AuctionEntry* auction) override
+    {
+        if (!sChallengeModes->enabled() || !sChallengeModes->auctionRestriction || !auction || auctionBots.contains(auction->owner.GetCounter()))
+            return true;
+        if (sChallengeModes->canDealWith(player, auction->owner))
+            return true;
+        SendSys(player, sChallengeModes->hasRestrictingChallenge(player) ? "Challenge characters can only buy from other challenge characters and the auction bot." : "That auction belongs to a challenge character. Only challenge characters can buy it.");
+        return false;
+    }
+};
+
+class ChallengeModes_MailTake : public ServerScript
+{
+public:
+    ChallengeModes_MailTake() : ServerScript("ChallengeModes_MailTake", { SERVERHOOK_CAN_PACKET_RECEIVE }) {}
+
+    bool CanPacketReceive(WorldSession* session, WorldPacket const& packet) override
+    {
+        uint32 const opcode = packet.GetOpcode();
+        if (opcode != CMSG_MAIL_TAKE_ITEM && opcode != CMSG_MAIL_TAKE_MONEY && opcode != CMSG_MAIL_RETURN_TO_SENDER && opcode != CMSG_SEND_MAIL)
+            return true;
+        Player* player = session ? session->GetPlayer() : nullptr;
+        // The core asks the same hook about a letter that is sent and one that goes back. Going back is always allowed.
+        ChallengeModes_Dealings::returningMail = player && opcode == CMSG_MAIL_RETURN_TO_SENDER ? player->GetGUID() : ObjectGuid::Empty;
+        if (!player || (opcode != CMSG_MAIL_TAKE_ITEM && opcode != CMSG_MAIL_TAKE_MONEY) || !sChallengeModes->enabled() || !sChallengeModes->mailRestriction || !sChallengeModes->hasRestrictingChallenge(player) || packet.size() < 12)
+            return true;
+
+        WorldPacket copy(packet);
+        copy.rpos(0);
+        ObjectGuid mailbox;
+        uint32 mailId = 0;
+        copy >> mailbox >> mailId;
+        Mail const* mail = player->GetMail(mailId);
+        if (!mail || MayTakeFrom(player, *mail))
+            return true;
+        SendSys(player, "This letter is not from a challenge character, so you cannot take anything out of it while your challenge runs. You can send it back.");
+        player->SendMailResult(mailId, opcode == CMSG_MAIL_TAKE_ITEM ? MAIL_ITEM_TAKEN : MAIL_MONEY_TAKEN, MAIL_ERR_INTERNAL_ERROR);
+        return false;
+    }
+
+private:
+    static bool MayTakeFrom(Player* player, Mail const& mail)
+    {
+        // The auction house, creatures, objects, and the calendar are the server. A letter that came back holds the character's own things.
+        if (mail.messageType != MAIL_NORMAL || mail.stationery == MAIL_STATIONERY_GM || (mail.checked & MAIL_CHECK_MASK_RETURNED))
+            return true;
+#ifdef TOFU_HAS_PLAYERBOTS
+        // Random bots send gold only for a visit (the death roll); what they sell comes cash on delivery.
+        if (!mail.COD && sPlayerbotAIConfig.IsInRandomAccountList(sCharacterCache->GetCharacterAccountIdByGuid(ObjectGuid::Create<HighGuid::Player>(mail.sender))))
+            return true;
+#endif
+        return sChallengeModes->canDealWith(player, ObjectGuid::Create<HighGuid::Player>(mail.sender));
+    }
+};
+
 void AddSC_mod_challenge_modes()
 {
     new ChallengeModes_WorldScript();
@@ -2271,4 +2465,6 @@ void AddSC_mod_challenge_modes()
     new ChallengeModes_NormalFlights();
     new ChallengeModes_SummonMark();
     new ChallengeModes_ExiledGuard();
+    new ChallengeModes_Dealings();
+    new ChallengeModes_MailTake();
 }

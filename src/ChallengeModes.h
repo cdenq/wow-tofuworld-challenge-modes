@@ -91,6 +91,9 @@ public:
 
     bool challengesEnabled = false;
     bool groupRestriction = true;
+    bool tradeRestriction = false; // ChallengeModes.TradeRestriction
+    bool mailRestriction = false; // ChallengeModes.MailRestriction
+    bool auctionRestriction = false; // ChallengeModes.AuctionRestriction
     bool enforceEquipmentEnabled = true;
     bool fullRunEnabled = true; // ChallengeModes.FullRun.Enable: challenges on a character with Progression stay on past level 80 until the final raid is beaten
     bool blockDeathKnightSkip = true; // ChallengeModes.BlockDeathKnightSkip: challenge characters cannot use mod-skip-dk-starting-area's skip at the Lich King
@@ -135,6 +138,8 @@ public:
     bool isFullRun(Player* player) const;
     // Two characters may share a group when both or neither are restricted, or when Progression holds one at level 80 and the other has finished a challenge.
     bool canGroupTogether(Player* first, Player* second) const;
+    // The same rule for goods, when the other character may be offline: whether `player` may take from, or sell to, that character. GMs are free on both sides.
+    bool canDealWith(Player* player, ObjectGuid other) const;
     // Ends the challenges when a character with Progression beat the final raid, or when Progression does not hold a character past their DisableLevel (any more), then gives the full run's achievement if it is owed. Call it through scheduleFullRunCheck.
     void settleFullRun(Player* player) const;
     void creditFullRun(Player* player) const;
