@@ -615,7 +615,7 @@ bool ChallengeModes::isOfferable(Player* player, ChallengeModeSettings setting) 
     return true;
 }
 
-bool ChallengeModes::takeChallenge(Player* player, ChallengeModeSettings setting, std::string* reason) const
+bool ChallengeModes::takeChallenge(Player* player, ChallengeModeSettings setting, std::string* reason, bool anyLevel) const
 {
     auto refuse = [reason](std::string const& text)
     {
@@ -624,7 +624,7 @@ bool ChallengeModes::takeChallenge(Player* player, ChallengeModeSettings setting
         return false;
     };
 
-    if (!canTakeChallenges(player, reason))
+    if (!(anyLevel && player && enabled()) && !canTakeChallenges(player, reason))
         return false;
     if (!isOfferable(player, setting))
         return refuse("This character cannot take that challenge.");

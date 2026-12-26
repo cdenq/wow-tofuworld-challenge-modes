@@ -155,7 +155,7 @@ public:
     // Taking challenges, for the Journal's pages (the shrine only gives directions). A refusal comes with its reason, a sentence for the player.
     bool canTakeChallenges(Player const* player, std::string* reason = nullptr) const; // challenges are on, and the character is level 1, or a death knight up to level 55
     bool isOfferable(Player* player, ChallengeModeSettings setting) const; // the mode is on, not held, and does not exclude one that is held
-    bool takeChallenge(Player* player, ChallengeModeSettings setting, std::string* reason = nullptr) const; // checks everything, then turns the challenge on for good
+    bool takeChallenge(Player* player, ChallengeModeSettings setting, std::string* reason = nullptr, bool anyLevel = false) const; // checks everything, then turns the challenge on for good; anyLevel (GM command .challenge add) leaves out the level rule
     // The status buffs. statusLines is what a buff's tooltip lists under its own text. CHALLENGE_BUFF_ACTIVE: each active challenge, then "Progression: <next goal> (stage N)". CHALLENGE_BUFF_SOME: each finished challenge. Empty for the others, and for a buff the character does not have.
     bool isProgressionRunning(Player* player) const; // taken, applied, and the final raid not beaten
     bool isProgressionFinished(Player* player) const; // taken, applied, and the final raid beaten; false for a character that never took it
